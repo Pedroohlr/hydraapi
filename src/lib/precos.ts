@@ -16,6 +16,12 @@ export const CHAVES_CONFIG = {
   recargaMinimaCentavos: "recarga_minima_centavos",
   recargaMaximaCentavos: "recarga_maxima_centavos",
   nomeLoja: "nome_loja",
+  // Antifraude (lidos por pedidos.ts e stripe.ts; editáveis em /admin/config).
+  limiteNumerosAtivos: "limite_numeros_ativos",
+  limiteComprasDia: "limite_compras_dia",
+  limiteRecargaDiaCentavos: "limite_recarga_dia_centavos",
+  limiteRecargaDiaContaNovaCentavos: "limite_recarga_dia_conta_nova_centavos",
+  diasContaNova: "dias_conta_nova",
 } as const;
 
 const PADROES: Record<string, string> = {
@@ -23,6 +29,11 @@ const PADROES: Record<string, string> = {
   [CHAVES_CONFIG.recargaMinimaCentavos]: "1000",
   [CHAVES_CONFIG.recargaMaximaCentavos]: "500000",
   [CHAVES_CONFIG.nomeLoja]: "Hydra",
+  [CHAVES_CONFIG.limiteNumerosAtivos]: "5",
+  [CHAVES_CONFIG.limiteComprasDia]: "50",
+  [CHAVES_CONFIG.limiteRecargaDiaCentavos]: "200000",
+  [CHAVES_CONFIG.limiteRecargaDiaContaNovaCentavos]: "30000",
+  [CHAVES_CONFIG.diasContaNova]: "7",
 };
 
 export async function lerConfig(chave: string): Promise<string> {
@@ -123,16 +134,6 @@ export function calcularPreco(
     origem,
     markupAplicadoPct,
   };
-}
-
-/** Catálogo de venda: o que o cliente pode comprar num servidor. */
-export async function tabelaDePrecos(servidor: number) {
-  const [regras, markupPadraoPct] = await Promise.all([
-    prisma.precoServico.findMany({ where: { tipo: "NUMERO_VIRTUAL", ativo: true } }),
-    lerConfigNumero(CHAVES_CONFIG.markupPadraoPct),
-  ]);
-
-  return { regras, markupPadraoPct, servidor };
 }
 
 // Formatação mora em `formato.ts` (segura para client); reexportada aqui

@@ -1,19 +1,26 @@
 import "server-only";
 import Stripe from "stripe";
 import { prisma } from "./prisma";
-import { creditar } from "./carteira";
+import { creditar, debitar, SaldoInsuficiente } from "./carteira";
+import { CHAVES_CONFIG, lerConfigNumero } from "./precos";
+import { inicioDoDia } from "./datas";
+import { formatarCentavos } from "./formato";
+import { alertar } from "./alertas";
+import { log } from "./log";
+import { enviarReciboRecarga } from "./email";
 
 /**
  * Recarga de carteira via Stripe Checkout hospedado.
  *
- * Por que Checkout Session e não Payment Links: o valor da recarga é
- * escolhido pelo cliente, então o preço é criado na hora com `price_data`.
- * O Stripe Link (carteira de 1 clique) já aparece na página sem integração.
- *
  * Moeda: cobramos sempre em BRL, que é a nossa moeda de recebimento. Quem
  * mostra o preço na moeda local do cliente é o Adaptive Pricing, ligado no
- * dashboard — o cliente paga em moeda local, nós recebemos em real e não
- * assumimos risco de câmbio (nosso custo no meusms também é em real).
+ * dashboard — o cliente paga em moeda local, nós recebemos em real. O crédito
+ * na carteira é SEMPRE `Pagamento.centavos` (o valor em BRL que criamos), e
+ * nunca um valor vindo do evento, que pode estar em outra moeda.
+ *
+ * Idempotência: a Stripe reentrega eventos e pode entregar o mesmo evento em
+ * paralelo. Cada handler é idempotente por si (updates condicionais dentro
+ * de transação); `EventoStripe` é só o atalho para não reprocessar.
  */
 
 let cliente: Stripe | null = null;
@@ -32,7 +39,62 @@ export function stripeConfigurada(): boolean {
 }
 
 function appUrl(): string {
-  return process.env.APP_URL || "http://localhost:3000";
+  return (process.env.APP_URL || "http://localhost:3000").replace(/\/+$/, "");
+}
+
+/** Erro com mensagem já pronta para o cliente (limites de recarga etc.). */
+export class ErroRecarga extends Error {
+  constructor(mensagem: string) {
+    super(mensagem);
+    this.name = "ErroRecarga";
+  }
+}
+
+/**
+ * Confere os limites de recarga (por transação e por dia, mais baixo para
+ * conta nova). Retorna a mensagem para o cliente ou null se pode recarregar.
+ */
+export async function conferirLimitesRecarga(
+  usuarioId: string,
+  centavos: number,
+): Promise<string | null> {
+  const [minimo, maximo, limiteDia, limiteDiaNova, diasNova, usuario] = await Promise.all([
+    lerConfigNumero(CHAVES_CONFIG.recargaMinimaCentavos),
+    lerConfigNumero(CHAVES_CONFIG.recargaMaximaCentavos),
+    lerConfigNumero(CHAVES_CONFIG.limiteRecargaDiaCentavos),
+    lerConfigNumero(CHAVES_CONFIG.limiteRecargaDiaContaNovaCentavos),
+    lerConfigNumero(CHAVES_CONFIG.diasContaNova),
+    prisma.usuario.findUnique({ where: { id: usuarioId }, select: { criadoEm: true } }),
+  ]);
+  if (!usuario) return "Conta não encontrada.";
+  if (!Number.isInteger(centavos) || centavos <= 0) return "Valor inválido.";
+  if (centavos < minimo) return `A recarga mínima é ${formatarCentavos(minimo)}.`;
+  if (maximo > 0 && centavos > maximo) return `A recarga máxima é ${formatarCentavos(maximo)}.`;
+
+  const contaNova = Date.now() - usuario.criadoEm.getTime() < diasNova * 86_400_000;
+  const teto = contaNova ? limiteDiaNova : limiteDia;
+  if (teto > 0) {
+    const hoje = await prisma.pagamento.aggregate({
+      where: { usuarioId, status: "PAGO", pagoEm: { gte: inicioDoDia() } },
+      _sum: { centavos: true },
+    });
+    const ja = hoje._sum.centavos ?? 0;
+    if (ja + centavos > teto) {
+      const resta = Math.max(0, teto - ja);
+      return contaNova
+        ? `Contas novas podem recarregar até ${formatarCentavos(teto)} por dia. Hoje ainda dá para recarregar ${formatarCentavos(resta)}.`
+        : `O limite diário de recarga é ${formatarCentavos(teto)}. Hoje ainda dá para recarregar ${formatarCentavos(resta)}.`;
+    }
+  }
+
+  // Muitas sessões abertas ao mesmo tempo: sinal de teste de cartão.
+  const pendentes = await prisma.pagamento.count({
+    where: { usuarioId, status: "PENDENTE", criadoEm: { gte: new Date(Date.now() - 60 * 60 * 1000) } },
+  });
+  if (pendentes >= 5) {
+    return "Você tem várias recargas em aberto. Conclua uma delas ou aguarde alguns minutos.";
+  }
+  return null;
 }
 
 export async function criarSessaoRecarga({
@@ -46,36 +108,48 @@ export async function criarSessaoRecarga({
   centavos: number;
   nomeLoja: string;
 }): Promise<{ url: string; pagamentoId: string }> {
-  const sessao = await stripe().checkout.sessions.create({
-    mode: "payment",
-    customer_email: email,
-    // Liga o pagamento ao usuário dos dois lados: `client_reference_id`
-    // aparece no dashboard e a metadata é o que o webhook lê.
-    client_reference_id: usuarioId,
-    metadata: { usuarioId, tipo: "recarga" },
-    payment_intent_data: {
+  const problema = await conferirLimitesRecarga(usuarioId, centavos);
+  if (problema) throw new ErroRecarga(problema);
+
+  let sessao: Stripe.Checkout.Session;
+  try {
+    sessao = await stripe().checkout.sessions.create({
+      mode: "payment",
+      customer_email: email,
+      // Liga o pagamento ao usuário dos dois lados: `client_reference_id`
+      // aparece no dashboard e a metadata é o que o webhook lê.
+      client_reference_id: usuarioId,
       metadata: { usuarioId, tipo: "recarga" },
-    },
-    line_items: [
-      {
-        quantity: 1,
-        price_data: {
-          currency: "brl",
-          unit_amount: centavos,
-          product_data: {
-            name: `Créditos ${nomeLoja}`,
-            description: "Saldo para comprar números e receber SMS",
+      payment_intent_data: {
+        metadata: { usuarioId, tipo: "recarga" },
+        description: `Créditos ${nomeLoja}`,
+      },
+      line_items: [
+        {
+          quantity: 1,
+          price_data: {
+            currency: "brl",
+            unit_amount: centavos,
+            product_data: {
+              name: `Créditos ${nomeLoja}`,
+              description: "Saldo para receber SMS de verificação",
+            },
           },
         },
-      },
-    ],
-    success_url: `${appUrl()}/app/carteira?recarga=ok`,
-    cancel_url: `${appUrl()}/app/carteira?recarga=cancelada`,
-    // 30 min é tempo de sobra para um Pix e evita sessão pendurada.
-    expires_at: Math.floor(Date.now() / 1000) + 30 * 60,
-  });
+      ],
+      success_url: `${appUrl()}/app/carteira?recarga=ok&sessao={CHECKOUT_SESSION_ID}`,
+      cancel_url: `${appUrl()}/app/carteira?recarga=cancelada`,
+      // A Stripe exige no mínimo 30 minutos; 35 dá folga para a latência.
+      expires_at: Math.floor(Date.now() / 1000) + 35 * 60,
+    });
+  } catch (erro) {
+    log.error("stripe.sessao_falhou", { usuarioId, centavos, erro });
+    throw new ErroRecarga(
+      "Não foi possível iniciar o pagamento agora. Tente de novo em instantes.",
+    );
+  }
 
-  if (!sessao.url) throw new Error("A Stripe não devolveu a URL do checkout.");
+  if (!sessao.url) throw new ErroRecarga("Não foi possível iniciar o pagamento agora.");
 
   const pagamento = await prisma.pagamento.create({
     data: {
@@ -86,24 +160,40 @@ export async function criarSessaoRecarga({
     },
   });
 
+  log.info("stripe.sessao_criada", { usuarioId, pagamentoId: pagamento.id, centavos });
   return { url: sessao.url, pagamentoId: pagamento.id };
 }
 
 /**
- * Processa um evento do webhook. Idempotente por `EventoStripe`: a Stripe
- * reentrega eventos, e creditar a mesma recarga duas vezes é prejuízo direto.
- *
- * Retorna o que foi feito, para o handler registrar no log.
+ * Processa um evento do webhook. Retorna o que foi feito, para o log.
  */
 export async function processarEvento(evento: Stripe.Event): Promise<string> {
   const jaVisto = await prisma.eventoStripe.findUnique({ where: { id: evento.id } });
   if (jaVisto) return `ignorado (já processado): ${evento.type}`;
 
+  if (
+    process.env.NODE_ENV === "production" &&
+    process.env.STRIPE_MODO !== "teste" &&
+    evento.livemode === false
+  ) {
+    log.warn("stripe.evento_teste_em_producao", { id: evento.id, tipo: evento.type });
+    return "ignorado (evento de teste em produção)";
+  }
+
   let resultado: string;
 
   switch (evento.type) {
-    case "checkout.session.completed": {
+    case "checkout.session.completed":
+    case "checkout.session.async_payment_succeeded":
       resultado = await creditarRecarga(evento.data.object);
+      break;
+    case "checkout.session.async_payment_failed": {
+      const sessao = evento.data.object;
+      await prisma.pagamento.updateMany({
+        where: { stripeSessionId: sessao.id, status: "PENDENTE" },
+        data: { status: "FALHOU" },
+      });
+      resultado = `pagamento assíncrono falhou: ${sessao.id}`;
       break;
     }
     case "checkout.session.expired": {
@@ -115,86 +205,298 @@ export async function processarEvento(evento: Stripe.Event): Promise<string> {
       resultado = `pagamento expirado: ${sessao.id}`;
       break;
     }
-    case "charge.refunded": {
+    case "charge.refunded":
       resultado = await registrarReembolso(evento.data.object);
       break;
-    }
+    case "charge.dispute.created":
+      resultado = await registrarDisputa(evento.data.object);
+      break;
+    case "charge.dispute.closed":
+    case "charge.dispute.updated":
+      resultado = await atualizarDisputa(evento.data.object);
+      break;
     default:
       resultado = `sem tratamento: ${evento.type}`;
   }
 
-  await prisma.eventoStripe.create({ data: { id: evento.id, tipo: evento.type } });
+  // skipDuplicates: duas entregas simultâneas chegam aqui sem erro — o que
+  // impede o crédito em dobro são os updates condicionais dos handlers.
+  await prisma.eventoStripe.createMany({
+    data: [{ id: evento.id, tipo: evento.type }],
+    skipDuplicates: true,
+  });
   return resultado;
 }
 
 async function creditarRecarga(sessao: Stripe.Checkout.Session): Promise<string> {
-  // `payment_status` é o que decide: a sessão pode completar com pagamento
-  // ainda pendente (boleto/Pix assíncrono).
-  if (sessao.payment_status !== "paid") {
-    return `sessão completa mas não paga (${sessao.payment_status}): ${sessao.id}`;
+  // `payment_status` decide: a sessão pode completar com o pagamento ainda
+  // pendente (meios assíncronos). Nesse caso o crédito vem depois, no
+  // `checkout.session.async_payment_succeeded`.
+  if (sessao.payment_status !== "paid" && sessao.payment_status !== "no_payment_required") {
+    return `sessão completa aguardando pagamento (${sessao.payment_status}): ${sessao.id}`;
   }
 
   const pagamento = await prisma.pagamento.findUnique({
     where: { stripeSessionId: sessao.id },
   });
-  if (!pagamento) return `sessão desconhecida: ${sessao.id}`;
-  if (pagamento.status === "PAGO") return `já creditado: ${sessao.id}`;
+  if (!pagamento) {
+    log.error("stripe.sessao_desconhecida", { sessao: sessao.id });
+    return `sessão desconhecida: ${sessao.id}`;
+  }
 
-  // O valor creditado é o nosso (BRL). `presentment_details` guarda o que o
-  // cliente viu na moeda dele, só para suporte.
+  if (sessao.currency && sessao.currency.toLowerCase() !== "brl") {
+    // Não deveria acontecer (a sessão é criada em BRL). O crédito continua
+    // sendo o valor em BRL que criamos; o alerta é para investigar.
+    void alertar("aviso", "Sessão da Stripe em moeda diferente de BRL", {
+      sessao: sessao.id,
+      moeda: sessao.currency,
+      valor: sessao.amount_total,
+    });
+  } else if (sessao.amount_total !== null && sessao.amount_total !== pagamento.centavos) {
+    void alertar("aviso", "Valor pago diferente do valor da recarga", {
+      sessao: sessao.id,
+      esperado: pagamento.centavos,
+      recebido: sessao.amount_total,
+    });
+  }
+
   const presentment = (
     sessao as Stripe.Checkout.Session & {
       presentment_details?: { presentment_amount?: number; presentment_currency?: string };
     }
   ).presentment_details;
 
-  const centavos = sessao.amount_total ?? pagamento.centavos;
-
-  await prisma.$transaction(async (tx) => {
-    await tx.pagamento.update({
-      where: { id: pagamento.id },
+  const creditado = await prisma.$transaction(async (tx) => {
+    // A trava: só um processamento vira PAGO, mesmo com entregas paralelas.
+    const marcados = await tx.pagamento.updateMany({
+      where: { id: pagamento.id, status: { in: ["PENDENTE", "EXPIRADO", "FALHOU"] } },
       data: {
         status: "PAGO",
         pagoEm: new Date(),
-        centavos,
         stripePaymentIntentId:
           typeof sessao.payment_intent === "string" ? sessao.payment_intent : null,
         moedaApresentada: presentment?.presentment_currency ?? null,
         valorApresentado: presentment?.presentment_amount ?? null,
       },
     });
+    if (marcados.count === 0) return false;
 
     await creditar(
       {
         usuarioId: pagamento.usuarioId,
         tipo: "RECARGA",
-        centavos,
-        descricao: "Recarga via Stripe",
+        centavos: pagamento.centavos,
+        descricao: "Recarga de saldo",
         pagamentoId: pagamento.id,
       },
       tx,
     );
+    return true;
   });
 
-  return `creditado ${centavos} centavos para ${pagamento.usuarioId}`;
+  if (!creditado) return `já creditado: ${sessao.id}`;
+
+  log.info("stripe.recarga_creditada", {
+    usuarioId: pagamento.usuarioId,
+    pagamentoId: pagamento.id,
+    centavos: pagamento.centavos,
+  });
+
+  const metodo = await completarDetalhesPagamento(pagamento.id, sessao);
+  void enviarReciboRecarga({
+    usuarioId: pagamento.usuarioId,
+    centavos: pagamento.centavos,
+    metodo: metodo ?? undefined,
+  }).catch((erro) => log.warn("email.recibo_falhou", { erro }));
+
+  return `creditado ${pagamento.centavos} centavos para ${pagamento.usuarioId}`;
+}
+
+/** Método de pagamento e taxa da Stripe, para as métricas. Nunca lança. */
+async function completarDetalhesPagamento(
+  pagamentoId: string,
+  sessao: Stripe.Checkout.Session,
+): Promise<string | null> {
+  const intentId = typeof sessao.payment_intent === "string" ? sessao.payment_intent : null;
+  if (!intentId) return null;
+  try {
+    const intent = await stripe().paymentIntents.retrieve(intentId, {
+      expand: ["latest_charge.balance_transaction"],
+    });
+    const cobranca =
+      intent.latest_charge && typeof intent.latest_charge === "object"
+        ? (intent.latest_charge as Stripe.Charge)
+        : null;
+    const metodo =
+      cobranca?.payment_method_details?.type ?? intent.payment_method_types?.[0] ?? null;
+    const transacao =
+      cobranca?.balance_transaction && typeof cobranca.balance_transaction === "object"
+        ? (cobranca.balance_transaction as Stripe.BalanceTransaction)
+        : null;
+    const taxa = transacao && transacao.currency === "brl" ? transacao.fee : null;
+    await prisma.pagamento.update({
+      where: { id: pagamentoId },
+      data: { metodo, taxaCentavos: taxa },
+    });
+    return metodo;
+  } catch (erro) {
+    log.warn("stripe.detalhes_falhou", { pagamentoId, erro });
+    return null;
+  }
 }
 
 /**
- * Reembolso na Stripe não devolve crédito automaticamente: marcamos o
- * pagamento e deixamos o ajuste da carteira para o admin, porque o cliente
- * pode já ter gastado o saldo e um débito automático deixaria o saldo
- * negativo.
+ * Reembolso (total ou parcial) feito no dashboard da Stripe. Debita da
+ * carteira o que ainda houver de saldo, até o valor reembolsado; o que não
+ * couber (cliente já gastou) vira alerta para o admin decidir.
  */
 async function registrarReembolso(cobranca: Stripe.Charge): Promise<string> {
   const intent = typeof cobranca.payment_intent === "string" ? cobranca.payment_intent : null;
   if (!intent) return "reembolso sem payment_intent";
 
-  const atualizados = await prisma.pagamento.updateMany({
+  const pagamento = await prisma.pagamento.findUnique({
     where: { stripePaymentIntentId: intent },
-    data: { status: "REEMBOLSADO" },
+  });
+  if (!pagamento) return `reembolso de pagamento desconhecido: ${intent}`;
+
+  // `amount_refunded` é o acumulado, na moeda da cobrança (BRL).
+  const totalReembolsado = Math.min(cobranca.amount_refunded, pagamento.centavos);
+  const anterior = pagamento.reembolsadoCentavos;
+  const delta = totalReembolsado - anterior;
+  if (delta <= 0) return `reembolso já registrado: ${intent}`;
+
+  const resultado = await prisma.$transaction(async (tx) => {
+    const marcados = await tx.pagamento.updateMany({
+      where: { id: pagamento.id, reembolsadoCentavos: anterior },
+      data: {
+        reembolsadoCentavos: totalReembolsado,
+        ...(totalReembolsado >= pagamento.centavos ? { status: "REEMBOLSADO" as const } : {}),
+      },
+    });
+    if (marcados.count === 0) return null;
+
+    const usuario = await tx.usuario.findUniqueOrThrow({
+      where: { id: pagamento.usuarioId },
+      select: { saldoCentavos: true },
+    });
+    const debitavel = Math.min(delta, Math.max(0, usuario.saldoCentavos));
+    if (debitavel > 0) {
+      await debitar(
+        {
+          usuarioId: pagamento.usuarioId,
+          tipo: "AJUSTE",
+          centavos: debitavel,
+          descricao: "Recarga reembolsada",
+          pagamentoId: pagamento.id,
+        },
+        tx,
+      );
+    }
+    return { debitado: debitavel, descoberto: delta - debitavel };
   });
 
-  return atualizados.count > 0
-    ? `pagamento marcado como reembolsado: ${intent} (ajuste da carteira é manual)`
-    : `reembolso de pagamento desconhecido: ${intent}`;
+  if (!resultado) return `reembolso processado em paralelo: ${intent}`;
+
+  if (resultado.descoberto > 0) {
+    void alertar("aviso", "Reembolso maior que o saldo do cliente", {
+      usuarioId: pagamento.usuarioId,
+      pagamentoId: pagamento.id,
+      reembolsado: formatarCentavos(delta),
+      debitado: formatarCentavos(resultado.debitado),
+      descoberto: formatarCentavos(resultado.descoberto),
+    });
+  }
+  return `reembolso de ${delta} registrado (${resultado.debitado} debitado da carteira)`;
+}
+
+/**
+ * Chargeback: suspende a conta na hora, congela o saldo (debita até o valor
+ * disputado) e avisa o operador. Disputas em excesso derrubam a conta Stripe.
+ */
+async function registrarDisputa(disputa: Stripe.Dispute): Promise<string> {
+  const intent = typeof disputa.payment_intent === "string" ? disputa.payment_intent : null;
+  const pagamento = intent
+    ? await prisma.pagamento.findUnique({ where: { stripePaymentIntentId: intent } })
+    : null;
+
+  if (!pagamento) {
+    void alertar("critico", "Chargeback em pagamento não identificado", {
+      disputa: disputa.id,
+      valor: formatarCentavos(disputa.amount),
+    });
+    return `disputa sem pagamento local: ${disputa.id}`;
+  }
+
+  const resultado = await prisma.$transaction(async (tx) => {
+    const marcados = await tx.pagamento.updateMany({
+      where: { id: pagamento.id, disputaEm: null },
+      data: { disputaEm: new Date(), disputaStatus: disputa.status },
+    });
+    if (marcados.count === 0) return null;
+
+    await tx.usuario.update({
+      where: { id: pagamento.usuarioId },
+      data: {
+        bloqueadoEm: new Date(),
+        motivoBloqueio:
+          "Conta suspensa por contestação de pagamento. Fale com o suporte para regularizar.",
+        sessaoVersao: { increment: 1 },
+      },
+    });
+
+    const usuario = await tx.usuario.findUniqueOrThrow({
+      where: { id: pagamento.usuarioId },
+      select: { saldoCentavos: true },
+    });
+    const congelar = Math.min(disputa.amount, Math.max(0, usuario.saldoCentavos));
+    if (congelar > 0) {
+      try {
+        await debitar(
+          {
+            usuarioId: pagamento.usuarioId,
+            tipo: "AJUSTE",
+            centavos: congelar,
+            descricao: "Saldo retido por contestação de pagamento",
+            pagamentoId: pagamento.id,
+          },
+          tx,
+        );
+      } catch (erro) {
+        if (!(erro instanceof SaldoInsuficiente)) throw erro;
+      }
+    }
+    return { congelado: congelar };
+  });
+
+  if (!resultado) return `disputa já registrada: ${disputa.id}`;
+
+  void alertar(
+    "critico",
+    "Chargeback recebido — conta suspensa",
+    {
+      usuarioId: pagamento.usuarioId,
+      pagamentoId: pagamento.id,
+      valor: formatarCentavos(disputa.amount),
+      motivo: disputa.reason,
+      saldoRetido: formatarCentavos(resultado.congelado),
+    },
+    { forcar: true },
+  );
+  return `disputa registrada: ${disputa.id}`;
+}
+
+async function atualizarDisputa(disputa: Stripe.Dispute): Promise<string> {
+  const intent = typeof disputa.payment_intent === "string" ? disputa.payment_intent : null;
+  if (!intent) return `disputa sem payment_intent: ${disputa.id}`;
+  const r = await prisma.pagamento.updateMany({
+    where: { stripePaymentIntentId: intent },
+    data: { disputaStatus: disputa.status },
+  });
+  if (disputa.status === "won" || disputa.status === "lost") {
+    void alertar("info", `Disputa encerrada: ${disputa.status === "won" ? "ganha" : "perdida"}`, {
+      disputa: disputa.id,
+      valor: formatarCentavos(disputa.amount),
+    });
+  }
+  return r.count > 0 ? `disputa atualizada: ${disputa.status}` : `disputa desconhecida: ${disputa.id}`;
 }

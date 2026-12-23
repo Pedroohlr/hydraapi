@@ -12,6 +12,8 @@ import {
   webshareConfigurado,
 } from "./webshare";
 import { estornar } from "./pedidos";
+import { ProdutoIndisponivel, exigirProdutoAtivo } from "./produtos";
+import { log } from "./log";
 
 /**
  * Compra de proxy residencial (Webshare). Ao contrário do número, aqui não
@@ -28,11 +30,9 @@ export const PRODUTO_PROXY = "residential";
 export const FORNECEDOR_WEBSHARE = "webshare";
 
 /**
- * Chave-geral do produto. Com `false`, a loja empurra qualquer acesso direto
- * de volta pra números — independe de ter chave/preço configurados, porque
- * às vezes o motivo de desligar é de negócio (ex.: sub-usuário no fornecedor
- * zerado), não técnico. O resto do código (schema, adapter, admin) fica
- * intacto; é só essa chave que trava a loja.
+ * @deprecated O status do produto agora vem de `lib/produtos.ts`
+ * (`produtoAtivo("proxies")`), editável no admin. Mantido só para imports
+ * antigos; não use para decidir nada.
  */
 export const PROXY_LOJA_ATIVA = false;
 
@@ -75,7 +75,26 @@ export async function comprarProxyGb(dados: {
 }): Promise<ResultadoCompraProxy> {
   const { usuarioId, gb } = dados;
 
-  if (!Number.isFinite(gb) || gb <= 0) {
+  // Trava no backend: esconder a aba não basta, a action é alcançável por
+  // POST direto.
+  try {
+    await exigirProdutoAtivo("proxies");
+  } catch (erro) {
+    if (erro instanceof ProdutoIndisponivel) {
+      return { ok: false, erro: "Proxies ainda não estão disponíveis.", codigo: "indisponivel" };
+    }
+    throw erro;
+  }
+
+  const usuario = await prisma.usuario.findUnique({
+    where: { id: usuarioId },
+    select: { bloqueadoEm: true },
+  });
+  if (!usuario || usuario.bloqueadoEm) {
+    return { ok: false, erro: "Sua conta está suspensa. Fale com o suporte.", codigo: "regra" };
+  }
+
+  if (!Number.isInteger(gb) || gb <= 0 || gb > 1000) {
     return { ok: false, erro: "Quantidade de GB inválida.", codigo: "regra" };
   }
   if (!webshareConfigurado()) {
@@ -204,10 +223,13 @@ export async function comprarProxyGb(dados: {
 
     return { ok: true, pedido: atualizado };
   } catch (erro) {
-    await estornar(pedido.id, `Compra não concluída: ${mensagemDeErro(erro)}`);
+    log.warn("proxy.compra_falhou", { pedidoId: pedido.id, erro: mensagemDeErro(erro) });
+    await estornar(pedido.id, "fornecedor_falhou", "Compra não concluída — valor devolvido", {
+      status: "FALHOU",
+    });
     return {
       ok: false,
-      erro: `${mensagemDeErro(erro)} O valor foi devolvido ao seu saldo.`,
+      erro: "Não foi possível concluir a compra agora. O valor foi devolvido ao seu saldo.",
       codigo: "provedor",
     };
   }

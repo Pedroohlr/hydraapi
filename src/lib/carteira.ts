@@ -145,3 +145,29 @@ export async function conferirSaldo(usuarioId: string) {
     diferencaCentavos: usuario.saldoCentavos - ledger,
   };
 }
+
+/**
+ * Conferência global: soma dos saldos materializados contra a soma do
+ * livro-caixa. Tem que ser 0 — qualquer outro valor é bug. Rodada pelo cron.
+ */
+export async function conferirLedgerGlobal() {
+  const [saldos, ledger] = await Promise.all([
+    prisma.usuario.aggregate({ _sum: { saldoCentavos: true } }),
+    prisma.lancamento.aggregate({ _sum: { centavos: true } }),
+  ]);
+  const saldoTotal = saldos._sum.saldoCentavos ?? 0;
+  const ledgerTotal = ledger._sum.centavos ?? 0;
+  return { saldoTotal, ledgerTotal, diferenca: saldoTotal - ledgerTotal };
+}
+
+/** Usuários cujo saldo diverge do ledger (para investigar quando o global ≠ 0). */
+export async function usuariosDivergentes(limite = 20) {
+  return prisma.$queryRaw<{ id: string; email: string; saldo: number; ledger: number }[]>`
+    SELECT u."id", u."email", u."saldoCentavos" AS saldo, COALESCE(SUM(l."centavos"), 0)::int AS ledger
+    FROM "Usuario" u
+    LEFT JOIN "Lancamento" l ON l."usuarioId" = u."id"
+    GROUP BY u."id"
+    HAVING u."saldoCentavos" <> COALESCE(SUM(l."centavos"), 0)
+    LIMIT ${limite}
+  `;
+}

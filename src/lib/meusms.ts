@@ -1,6 +1,17 @@
 import "server-only";
+import { z } from "zod";
 import { API_BASE, obterApiKey } from "./config";
 import type { Servidor } from "./dominio";
+import { log } from "./log";
+
+/** Leitura e catálogo: resposta lenta vira erro de rede. */
+const TIMEOUT_CONSULTA_MS = 12_000;
+/**
+ * Compra: um pouco mais de folga, mas MUITO abaixo dos 5 minutos em que o
+ * cron considera um pedido "preso em CRIANDO". Sem timeout, o undici esperava
+ * ~300s e a resposta tardia ressuscitava pedidos já estornados.
+ */
+const TIMEOUT_COMPRA_MS = 25_000;
 
 /**
  * Cliente da API REST do meusms.com. Toda chamada passa por aqui pra que a
@@ -82,7 +93,25 @@ export type CodigoErro =
   | "limite_excedido"
   | "provedor_indisponivel"
   | "rede"
+  | "timeout"
+  | "resposta_invalida"
   | "desconhecido";
+
+/**
+ * Falha "ambígua": não sabemos se o fornecedor criou o pedido. Numa compra,
+ * isso NÃO pode virar estorno imediato — o número pode existir e estar
+ * cobrado lá. O pedido fica em CRIANDO e o cron reconcilia.
+ */
+export function falhaAmbigua(erro: unknown): boolean {
+  return (
+    erro instanceof ErroMeuSms &&
+    (erro.codigo === "rede" ||
+      erro.codigo === "timeout" ||
+      erro.codigo === "resposta_invalida" ||
+      erro.codigo === "provedor_indisponivel" ||
+      (erro.codigo === "desconhecido" && erro.status >= 500))
+  );
+}
 
 function traduzirStatus(status: number, detalhe: string | null): ErroMeuSms {
   const fallback = detalhe?.trim() || null;
@@ -166,10 +195,11 @@ type Opcoes = {
   corpo?: unknown;
   /** Consultas podem ser cacheadas pelo Next; mutações, nunca. */
   revalidar?: number | false;
+  timeoutMs?: number;
 };
 
 async function chamar<T>(caminho: string, opcoes: Opcoes = {}): Promise<T> {
-  const { metodo = "GET", corpo, revalidar = false } = opcoes;
+  const { metodo = "GET", corpo, revalidar = false, timeoutMs = TIMEOUT_CONSULTA_MS } = opcoes;
 
   const apiKey = await obterApiKey();
   if (!apiKey) {
@@ -189,15 +219,19 @@ async function chamar<T>(caminho: string, opcoes: Opcoes = {}): Promise<T> {
       method: metodo,
       headers: cabecalhos,
       body: corpo === undefined ? undefined : JSON.stringify(corpo),
+      signal: AbortSignal.timeout(timeoutMs),
       ...(revalidar === false ? { cache: "no-store" as const } : { next: { revalidate: revalidar } }),
     });
   } catch (erro) {
+    const timeout =
+      erro instanceof Error && (erro.name === "TimeoutError" || erro.name === "AbortError");
+    log.warn("meusms.rede", { caminho: caminho.split("?")[0], metodo, timeout, erro });
     throw new ErroMeuSms(
-      `Não foi possível falar com ${API_BASE}. Verifique sua conexão. (${
-        erro instanceof Error ? erro.message : "erro de rede"
-      })`,
+      timeout
+        ? `O fornecedor não respondeu em ${Math.round(timeoutMs / 1000)}s.`
+        : `Falha de rede ao falar com o fornecedor (${erro instanceof Error ? erro.message : "erro"}).`,
       0,
-      "rede",
+      timeout ? "timeout" : "rede",
     );
   }
 
@@ -212,14 +246,103 @@ async function chamar<T>(caminho: string, opcoes: Opcoes = {}): Promise<T> {
   }
 
   if (!resposta.ok) {
-    throw traduzirStatus(resposta.status, extrairDetalhe(dados) ?? (dados ? null : texto));
+    const erro = traduzirStatus(
+      resposta.status,
+      extrairDetalhe(dados) ?? (dados ? null : texto.slice(0, 300)),
+    );
+    log.warn("meusms.http", {
+      caminho: caminho.split("?")[0],
+      metodo,
+      status: resposta.status,
+      codigo: erro.codigo,
+      detalhe: erro.message,
+    });
+    throw erro;
   }
 
   return dados as T;
 }
 
-export function obterSaldo(): Promise<Saldo> {
-  return chamar<Saldo>("/balance");
+/** Valida a resposta contra um esquema; formato inesperado vira erro tipado. */
+function validar<T>(esquema: z.ZodType<T>, dados: unknown, contexto: string): T {
+  const r = esquema.safeParse(dados);
+  if (!r.success) {
+    log.error("meusms.resposta_invalida", {
+      contexto,
+      problemas: r.error.issues.slice(0, 5).map((i) => `${i.path.join(".")}: ${i.message}`),
+    });
+    throw new ErroMeuSms(`Resposta inesperada do fornecedor (${contexto}).`, 200, "resposta_invalida");
+  }
+  return r.data;
+}
+
+const textoOuNulo = z
+  .union([z.string(), z.number()])
+  .nullable()
+  .optional()
+  .transform((v) => (v === undefined || v === null ? null : String(v)));
+
+const esquemaMensagem = z.object({
+  code: textoOuNulo,
+  text: textoOuNulo,
+  sender: textoOuNulo,
+  received_at: textoOuNulo,
+});
+
+/** Data ISO válida ou null. Sem fuso explícito, tratamos como UTC. */
+const dataOuNula = z
+  .string()
+  .nullable()
+  .optional()
+  .transform((v) => {
+    if (!v) return null;
+    const comFuso = /([zZ]|[+-]\d{2}:?\d{2})$/.test(v) ? v : `${v}Z`;
+    const d = new Date(comFuso);
+    return Number.isNaN(d.getTime()) ? null : d.toISOString();
+  });
+
+const esquemaPedido = z.object({
+  id: z.coerce.number().int().positive(),
+  product: z.string(),
+  phone: z.coerce.string(),
+  country: z.string().nullable().optional().transform((v) => v ?? null),
+  operator: z.string().nullable().optional().transform((v) => v ?? null),
+  price: z.coerce.string(),
+  status: z.string(),
+  messages: z
+    .array(esquemaMensagem)
+    .nullable()
+    .optional()
+    .transform((v) => v ?? []),
+  awaiting_resend: z.boolean().optional(),
+  server: z.coerce.number().optional().default(0),
+  created_at: z.string().optional().default(""),
+  expires: dataOuNula,
+  provider_order_id: z.string().nullable().optional(),
+});
+
+const esquemaServico = z.object({
+  product: z.string(),
+  price: z.coerce.string(),
+  count: z.coerce.number().int().nonnegative().catch(0),
+  rate: z.number().nullable().optional().transform((v) => v ?? null),
+  countries: z.array(z.string()).optional().default([]),
+});
+
+const esquemaPais = z.object({
+  country: z.string(),
+  price: z.coerce.string(),
+  count: z.coerce.number().int().nonnegative().catch(0),
+});
+
+const esquemaSaldo = z.object({
+  balance: z.coerce.string(),
+  frozen: z.coerce.string().optional().default("0"),
+  currency: z.string().optional().default("BRL"),
+});
+
+export async function obterSaldo(): Promise<Saldo> {
+  return validar(esquemaSaldo, await chamar<unknown>("/balance"), "saldo");
 }
 
 /**
@@ -227,8 +350,9 @@ export function obterSaldo(): Promise<Saldo> {
  * `PrecoServico` (ver `lib/precos.ts`) — aqui vem tudo, porque o admin precisa
  * ver o catálogo inteiro para precificar.
  */
-export function listarServicos(servidor: Servidor): Promise<Servico[]> {
-  return chamar<Servico[]>(`/services?server=${servidor}`, { revalidar: 60 });
+export async function listarServicos(servidor: Servidor): Promise<Servico[]> {
+  const dados = await chamar<unknown>(`/services?server=${servidor}`, { revalidar: 60 });
+  return validar(z.array(esquemaServico), dados, "catálogo");
 }
 
 /**
@@ -240,39 +364,57 @@ export async function listarPaisesDoServico(
   servidor: Servidor,
 ): Promise<PaisDoServico[]> {
   try {
-    return await chamar<PaisDoServico[]>(
+    const dados = await chamar<unknown>(
       `/services/${encodeURIComponent(produto)}/countries?server=${servidor}`,
       { revalidar: 60 },
     );
+    return validar(z.array(esquemaPais), dados, "países");
   } catch (erro) {
     if (erro instanceof ErroMeuSms && erro.codigo === "nao_encontrado") return [];
     throw erro;
   }
 }
 
-export function criarPedido(dados: NovoPedido): Promise<Pedido> {
-  return chamar<Pedido>("/orders", { metodo: "POST", corpo: dados });
+export async function criarPedido(dados: NovoPedido): Promise<Pedido> {
+  const resposta = await chamar<unknown>("/orders", {
+    metodo: "POST",
+    corpo: dados,
+    timeoutMs: TIMEOUT_COMPRA_MS,
+  });
+  return validar(esquemaPedido, resposta, "compra");
 }
 
-export function listarPedidos(limite = 50, deslocamento = 0): Promise<Pedido[]> {
+/** Pedidos mais recentes na conta do fornecedor (usado na reconciliação). */
+export async function listarPedidos(limite = 50, deslocamento = 0): Promise<Pedido[]> {
   const params = new URLSearchParams({
     limit: String(Math.min(Math.max(limite, 1), 100)),
     offset: String(Math.max(deslocamento, 0)),
   });
-  return chamar<Pedido[]>(`/orders?${params}`);
+  const dados = await chamar<unknown>(`/orders?${params}`);
+  // A listagem pode vir como array puro ou envelopada.
+  let lista: unknown = dados;
+  if (dados && typeof dados === "object" && !Array.isArray(dados)) {
+    const env = dados as { items?: unknown; results?: unknown; data?: unknown };
+    lista = env.items ?? env.results ?? env.data ?? dados;
+  }
+  return validar(z.array(esquemaPedido), lista, "listagem");
 }
 
-export function obterPedido(id: number): Promise<Pedido> {
-  return chamar<Pedido>(`/orders/${id}`);
+export async function obterPedido(id: number): Promise<Pedido> {
+  return validar(esquemaPedido, await chamar<unknown>(`/orders/${id}`), "pedido");
 }
 
 export type AcaoPedido = "finish" | "cancel" | "ban" | "resend" | "reuse";
 
-export function agirNoPedido(id: number, acao: AcaoPedido): Promise<Pedido> {
-  return chamar<Pedido>(`/orders/${id}/${acao}`, { metodo: "POST" });
+export async function agirNoPedido(id: number, acao: AcaoPedido): Promise<void> {
+  // A resposta varia por ação; quem chama ressincroniza com `obterPedido`.
+  await chamar<unknown>(`/orders/${id}/${acao}`, { metodo: "POST" });
 }
 
-/** Converte qualquer exceção numa mensagem que pode ir pra tela. */
+/**
+ * Mensagem INTERNA (admin, log). Pode citar o fornecedor e detalhes técnicos.
+ * Para o cliente final, use `mensagemPublica` de `pedidos.ts`.
+ */
 export function mensagemDeErro(erro: unknown): string {
   if (erro instanceof ErroMeuSms) return erro.message;
   if (erro instanceof Error) return erro.message;
