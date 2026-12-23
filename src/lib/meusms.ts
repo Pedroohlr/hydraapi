@@ -352,38 +352,11 @@ export async function obterSaldo(): Promise<Saldo> {
  */
 export async function listarServicos(servidor: Servidor): Promise<Servico[]> {
   const dados = await chamar<unknown>(`/services?server=${servidor}`, { revalidar: 60 });
-  const servicos = validar(z.array(esquemaServico), dados, "catálogo");
-  return precoDoBrasil(servicos, servidor);
-}
-
-/**
- * Nos serviços com seleção de país, o `price` da lista não é o preço do
- * Brasil (ex.: Google no servidor 1 vem 0,34 na lista e 0,44 no Brasil, que é
- * o valor cobrado e o que aparece no painel do fornecedor). Para esses, troca
- * preço e estoque pelos do Brasil — assim loja, landing, API, admin e compra
- * usam o mesmo custo. São poucos serviços (3 no servidor 1), em paralelo e
- * com cache de 60s. Se a consulta falhar, mantém o preço da lista e
- * registra no log (o custo real da compra é gravado no pedido de qualquer jeito).
- */
-async function precoDoBrasil(servicos: Servico[], servidor: Servidor): Promise<Servico[]> {
-  const multi = servicos.filter((s) => s.countries.length > 1);
-  if (multi.length === 0) return servicos;
-  const brasil = new Map<string, { price: string; count: number }>();
-  await Promise.all(
-    multi.map(async (s) => {
-      try {
-        const paises = await listarPaisesDoServico(s.product, servidor);
-        const br = paises.find((p) => p.country.toLowerCase() === "brazil");
-        if (br) brasil.set(s.product, { price: br.price, count: br.count });
-      } catch (erro) {
-        log.warn("meusms.preco_brasil_falhou", { produto: s.product, servidor, erro });
-      }
-    }),
-  );
-  return servicos.map((s) => {
-    const br = brasil.get(s.product);
-    return br ? { ...s, price: br.price, count: br.count } : s;
-  });
+  // Custo = preço da lista. Nos serviços com país (Google, Instagram, OpenAI)
+  // a lista difere do preço "Brasil" e do painel do fornecedor, mas é o mais
+  // perto do que a API realmente cobra (que vem ~15% abaixo da lista). O custo
+  // exato de cada compra é gravado no pedido.
+  return validar(z.array(esquemaServico), dados, "catálogo");
 }
 
 /**
