@@ -1,49 +1,214 @@
 import { z } from "zod";
-import { comApiPublica } from "@/lib/api-publica";
+import type { Prisma } from "@prisma/client";
+import { prisma } from "@/lib/prisma";
+import { log } from "@/lib/log";
+import { ErroApi, erroDaCompra } from "@/lib/erros-api";
+import {
+  LIMITES_API,
+  STATUS_NUMERO,
+  comApiPublica,
+  decodificarCursor,
+  esquemaData,
+  esquemaLimitePagina,
+  filtroCursor,
+  lerJson,
+  lerQuery,
+  paginar,
+  respostaDeErro,
+  respostaOk,
+  serializarNumero,
+  validar,
+} from "@/lib/api-publica";
+import {
+  concluirIdempotencia,
+  deveGuardarResposta,
+  hashDoCorpo,
+  iniciarIdempotencia,
+  lerChaveIdempotencia,
+  liberarIdempotencia,
+} from "@/lib/idempotencia";
 import { comprarNumero } from "@/lib/pedidos";
-import { ehServidor } from "@/lib/dominio";
+import { produtoAtivo } from "@/lib/produtos";
+import { PAISES, ehServidor } from "@/lib/dominio";
 
-const esquema = z.object({
-  produto: z.string().trim().min(1, "Informe o produto."),
-  servidor: z.coerce.number().refine(ehServidor, "Servidor inválido."),
-  pais: z.string().trim().optional(),
-  operadora: z.string().trim().optional(),
-  ddd: z.coerce.number().int().min(11).max(99).optional(),
-});
+const CODIGOS_PAIS = new Set(PAISES.map((p) => p.codigo));
+const ROTA_COMPRA = "POST /api/v1/numeros";
 
-/** POST /api/v1/numeros — compra um número. Nunca devolve o custo (margem). */
-export async function POST(req: Request) {
-  return comApiPublica(req, { max: 30, janelaMs: 60_000 }, async (usuario) => {
-    const corpo = await req.json().catch(() => null);
-    const parse = esquema.safeParse(corpo);
-    if (!parse.success) {
-      return Response.json({ ok: false, erro: parse.error.issues[0]!.message }, { status: 422 });
-    }
+/* ------------------------------------------------------------------ GET (lista) */
 
-    const resultado = await comprarNumero({ usuarioId: usuario.id, ...parse.data });
-    if (!resultado.ok) {
-      return Response.json(
-        { ok: false, erro: resultado.erro, codigo: resultado.codigo },
-        { status: 402 },
-      );
-    }
+const esquemaLista = z
+  .object({
+    limite: esquemaLimitePagina,
+    cursor: z.string().trim().max(500).optional(),
+    status: z
+      .string()
+      .trim()
+      .toUpperCase()
+      .transform((v) => v.split(",").map((s) => s.trim()).filter(Boolean))
+      .pipe(
+        z.array(
+          z.enum(STATUS_NUMERO, {
+            error: `status deve ser um ou mais de: ${STATUS_NUMERO.join(", ")} (separados por vírgula).`,
+          }),
+        ),
+      )
+      .optional(),
+    produto: z.string().trim().toLowerCase().min(1).max(64).optional(),
+    desde: esquemaData("desde").optional(),
+    ate: esquemaData("ate").optional(),
+  })
+  .strict();
 
-    const pedido = resultado.pedido;
-    return Response.json(
-      {
-        ok: true,
-        data: {
-          id: pedido.id,
-          produto: pedido.produto,
-          servidor: pedido.servidor,
-          telefone: pedido.telefone,
-          operadora: pedido.operadora,
-          status: pedido.status,
-          vendaCentavos: pedido.vendaCentavos,
-          expiraEm: pedido.expiraEm,
-        },
-      },
-      { status: 201 },
+/**
+ * GET /api/v1/numeros — seus números, do mais recente para o mais antigo,
+ * paginados por cursor. Estado local (não consulta a rede em tempo real):
+ * para o estado atualizado de um pedido, use GET /api/v1/numeros/:id.
+ */
+export async function GET(req: Request) {
+  return comApiPublica(req, LIMITES_API.listarNumeros, async ({ usuario }) => {
+    const q = validar(esquemaLista, lerQuery(req));
+    const cursor = decodificarCursor(q.cursor);
+
+    const where: Prisma.PedidoWhereInput = {
+      usuarioId: usuario.id,
+      tipo: "NUMERO_VIRTUAL",
+      ...(q.status?.length ? { status: { in: q.status } } : {}),
+      ...(q.produto ? { produto: q.produto } : {}),
+      ...(q.desde || q.ate
+        ? { criadoEm: { ...(q.desde ? { gte: q.desde } : {}), ...(q.ate ? { lt: q.ate } : {}) } }
+        : {}),
+      AND: [filtroCursor(cursor)],
+    };
+
+    const itens = await prisma.pedido.findMany({
+      where,
+      orderBy: [{ criadoEm: "desc" }, { id: "desc" }],
+      take: q.limite + 1,
+    });
+
+    const { pagina, paginacao } = paginar(itens, q.limite);
+    return respostaOk(pagina.map(serializarNumero), { paginacao });
+  });
+}
+
+/* ------------------------------------------------------------------ POST (compra) */
+
+const SERVIDOR_INVALIDO = "servidor deve ser 1, 2 ou 3.";
+
+const esquemaCompra = z
+  .object({
+    produto: z
+      .string({ error: "Informe o produto (ex.: whatsapp)." })
+      .trim()
+      .toLowerCase()
+      .min(1, "Informe o produto (ex.: whatsapp).")
+      .max(64, "produto muito longo."),
+    servidor: z.preprocess(
+      (v) => (typeof v === "string" && /^\d+$/.test(v.trim()) ? Number(v) : v),
+      z
+        .number({ error: SERVIDOR_INVALIDO })
+        .refine((n) => ehServidor(n), { error: SERVIDOR_INVALIDO }),
+    ),
+    pais: z
+      .string({ error: "pais deve ser um texto (ex.: brazil)." })
+      .trim()
+      .toLowerCase()
+      .refine((p) => CODIGOS_PAIS.has(p), {
+        error: "País inválido. Use um código da lista de países da documentação (ex.: brazil, usa).",
+      })
+      .optional(),
+    operadora: z
+      .string({ error: "operadora deve ser um texto." })
+      .trim()
+      .toLowerCase()
+      .min(1, "operadora não pode ser vazia.")
+      .max(32, "operadora muito longa.")
+      .optional(),
+    ddd: z
+      .number({ error: "ddd deve ser um número entre 11 e 99." })
+      .int("ddd deve ser um número inteiro.")
+      .min(11, "ddd deve ser um número entre 11 e 99.")
+      .max(99, "ddd deve ser um número entre 11 e 99.")
+      .optional(),
+    preco_maximo_centavos: z
+      .number({ error: "preco_maximo_centavos deve ser um inteiro em centavos." })
+      .int("preco_maximo_centavos deve ser um inteiro em centavos.")
+      .min(1, "preco_maximo_centavos deve ser maior que zero.")
+      .optional(),
+  })
+  .strict();
+
+type Compra = z.output<typeof esquemaCompra>;
+
+async function executarCompra(usuarioId: string, dados: Compra): Promise<Response> {
+  if (!(await produtoAtivo("numeros"))) {
+    throw new ErroApi(
+      "indisponivel_temporariamente",
+      "A venda de números está pausada no momento. Tente de novo mais tarde.",
     );
+  }
+
+  const resultado = await comprarNumero({
+    usuarioId,
+    produto: dados.produto,
+    servidor: dados.servidor as number,
+    pais: dados.pais,
+    operadora: dados.operadora,
+    ddd: dados.ddd,
+    origem: "api",
+    precoEsperadoCentavos: dados.preco_maximo_centavos,
+  });
+  if (!resultado.ok) throw erroDaCompra(resultado.codigo, resultado.erro);
+
+  const pedido = resultado.pedido;
+  return respostaOk(serializarNumero(pedido), {
+    status: 201,
+    headers: { Location: `/api/v1/numeros/${pedido.id}` },
+  });
+}
+
+/**
+ * POST /api/v1/numeros — compra um número. Aceita `Idempotency-Key` (fortemente
+ * recomendado): repetir a mesma requisição nunca compra duas vezes.
+ */
+export async function POST(req: Request) {
+  return comApiPublica(req, LIMITES_API.comprarNumero, async ({ usuario, requestId }) => {
+    const chaveIdem = lerChaveIdempotencia(req);
+    const dados = validar(esquemaCompra, await lerJson(req));
+
+    if (usuario.bloqueadoEm) throw new ErroApi("conta_suspensa");
+
+    let idemId: string | null = null;
+    if (chaveIdem) {
+      const estado = await iniciarIdempotencia(usuario.id, chaveIdem, ROTA_COMPRA, hashDoCorpo(dados));
+      if (estado.tipo === "repetida") {
+        return Response.json(estado.resposta, {
+          status: estado.statusHttp,
+          headers: { "Idempotent-Replayed": "true" },
+        });
+      }
+      idemId = estado.id;
+    }
+
+    let resposta: Response;
+    try {
+      resposta = await executarCompra(usuario.id, dados);
+    } catch (erro) {
+      resposta = respostaDeErro(erro, requestId, { rota: ROTA_COMPRA, usuarioId: usuario.id });
+    }
+
+    if (idemId) {
+      try {
+        if (deveGuardarResposta(resposta.status)) {
+          await concluirIdempotencia(idemId, resposta.status, await resposta.clone().json());
+        } else {
+          await liberarIdempotencia(idemId);
+        }
+      } catch (erro) {
+        log.error("api.idempotencia.gravar_falhou", { request_id: requestId, erro });
+      }
+    }
+
+    return resposta;
   });
 }

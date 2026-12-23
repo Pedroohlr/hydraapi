@@ -1,41 +1,44 @@
 import { z } from "zod";
-import { comApiPublica } from "@/lib/api-publica";
-import { prisma } from "@/lib/prisma";
+import { ErroApi } from "@/lib/erros-api";
+import {
+  ACOES_NUMERO,
+  LIMITES_API,
+  buscarNumeroDaConta,
+  comApiPublica,
+  lerJson,
+  respostaOk,
+  serializarNumero,
+  validar,
+} from "@/lib/api-publica";
 import { acaoNoPedido } from "@/lib/pedidos";
 
-const esquema = z.object({
-  acao: z.enum(["finish", "cancel", "ban", "resend"]),
-});
+const esquema = z
+  .object({
+    acao: z.enum(ACOES_NUMERO, {
+      error: `acao deve ser uma de: ${ACOES_NUMERO.join(", ")}.`,
+    }),
+  })
+  .strict();
 
-/** POST /api/v1/numeros/:id/acoes — concluir, cancelar, reportar ou pedir outro SMS. */
+/**
+ * POST /api/v1/numeros/:id/acoes — `finish` (concluir), `cancel` (cancelar e
+ * receber o valor de volta se nenhum SMS chegou), `ban` (reportar número com
+ * problema) ou `resend` (pedir outro SMS no mesmo número). Liberado mesmo com
+ * a conta suspensa: não gera cobrança.
+ */
 export async function POST(req: Request, ctx: RouteContext<"/api/v1/numeros/[id]/acoes">) {
-  return comApiPublica(req, { max: 60, janelaMs: 60_000 }, async (usuario) => {
+  return comApiPublica(req, LIMITES_API.acaoNumero, async ({ usuario }) => {
     const { id } = await ctx.params;
+    const { acao } = validar(esquema, await lerJson(req));
+    const pedido = await buscarNumeroDaConta(usuario.id, id);
 
-    const corpo = await req.json().catch(() => null);
-    const parse = esquema.safeParse(corpo);
-    if (!parse.success) {
-      return Response.json(
-        { ok: false, erro: "Ação inválida. Use finish, cancel, ban ou resend." },
-        { status: 422 },
+    const resultado = await acaoNoPedido(pedido, acao);
+    if (!resultado.ok) {
+      throw new ErroApi(
+        resultado.codigo === "estado" ? "acao_nao_permitida" : "indisponivel_temporariamente",
+        resultado.erro,
       );
     }
-
-    const pedido = await prisma.pedido.findFirst({
-      where: { id, usuarioId: usuario.id, tipo: "NUMERO_VIRTUAL" },
-    });
-    if (!pedido) {
-      return Response.json({ ok: false, erro: "Pedido não encontrado." }, { status: 404 });
-    }
-
-    const resultado = await acaoNoPedido(pedido, parse.data.acao);
-    if (!resultado.ok) {
-      return Response.json({ ok: false, erro: resultado.erro }, { status: 409 });
-    }
-
-    return Response.json({
-      ok: true,
-      data: { id: resultado.pedido.id, status: resultado.pedido.status },
-    });
+    return respostaOk(serializarNumero(resultado.pedido));
   });
 }

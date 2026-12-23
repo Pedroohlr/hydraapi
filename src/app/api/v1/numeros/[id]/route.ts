@@ -1,33 +1,31 @@
-import { comApiPublica } from "@/lib/api-publica";
-import { prisma } from "@/lib/prisma";
-import { sincronizar } from "@/lib/pedidos";
-import type { Mensagem } from "@/lib/meusms";
+import {
+  LIMITES_API,
+  buscarNumeroDaConta,
+  comApiPublica,
+  respostaOk,
+  serializarNumero,
+} from "@/lib/api-publica";
+import { log } from "@/lib/log";
+import { pedidoEncerrado, sincronizar } from "@/lib/pedidos";
 
-/** GET /api/v1/numeros/:id — sincroniza com o fornecedor e devolve o status. */
+/**
+ * GET /api/v1/numeros/:id — estado atual do número, com o SMS se já chegou.
+ * Pedidos ativos são sincronizados com a rede; se ela estiver instável,
+ * devolve o último estado conhecido (veja `atualizado_em`).
+ */
 export async function GET(req: Request, ctx: RouteContext<"/api/v1/numeros/[id]">) {
-  return comApiPublica(req, { max: 120, janelaMs: 60_000 }, async (usuario) => {
+  return comApiPublica(req, LIMITES_API.consultarNumero, async ({ usuario, requestId }) => {
     const { id } = await ctx.params;
+    const pedido = await buscarNumeroDaConta(usuario.id, id);
+    if (pedidoEncerrado(pedido.status)) return respostaOk(serializarNumero(pedido));
 
-    const pedido = await prisma.pedido.findFirst({
-      where: { id, usuarioId: usuario.id, tipo: "NUMERO_VIRTUAL" },
-    });
-    if (!pedido) {
-      return Response.json({ ok: false, erro: "Pedido não encontrado." }, { status: 404 });
+    let atual = pedido;
+    try {
+      atual = await sincronizar(pedido, { maxIdadeMs: 3_000 });
+    } catch (erro) {
+      // O contrato é não lançar; se lançar, o cliente ainda recebe o estado local.
+      log.warn("api.numero.sincronizar_falhou", { request_id: requestId, pedido_id: id, erro });
     }
-
-    const atualizado = await sincronizar(pedido);
-    return Response.json({
-      ok: true,
-      data: {
-        id: atualizado.id,
-        produto: atualizado.produto,
-        telefone: atualizado.telefone,
-        status: atualizado.status,
-        mensagens: atualizado.mensagens as unknown as Mensagem[],
-        recebeuSms: atualizado.recebeuSms,
-        estornado: atualizado.estornadoEm !== null,
-        expiraEm: atualizado.expiraEm,
-      },
-    });
+    return respostaOk(serializarNumero(atual));
   });
 }
