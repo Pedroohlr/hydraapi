@@ -11,6 +11,9 @@ import { alertar } from "./alertas";
 import { log } from "./log";
 import { executarRotinasEmail } from "./email/rotinas";
 import { completarTaxasPendentes } from "./stripe";
+import { processarEntregasPendentes } from "./webhooks";
+import { avancarPedidosTeste } from "./sandbox";
+import { registrarVerificacoesStatus } from "./status";
 
 /** Chaves de Config usadas pelo cron (lidas pelo admin e pelo /api/health). */
 export const CHAVES_CRON = {
@@ -48,6 +51,8 @@ export type ResultadoCron = {
   criandoVerificados: number;
   criandoResolvidos: number;
   falhas: number;
+  webhooks?: { tentadas: number; entregues: number };
+  status?: Record<string, unknown>;
   saude?: Record<string, unknown>;
 };
 
@@ -134,6 +139,21 @@ export async function executarCron(): Promise<ResultadoCron> {
     }, { chave: "cron:falhas" });
   }
 
+  // 2b. Webhooks dos clientes que falharam e venceram o backoff.
+  const webhooks = await processarEntregasPendentes().catch((erro) => {
+    log.error("cron.webhooks_falhou", { erro });
+    return null;
+  });
+
+  // 2b'. Pedidos do sandbox evoluem sozinhos (para os webhooks de teste).
+  await avancarPedidosTeste().catch((erro) => log.error("cron.sandbox_falhou", { erro }));
+
+  // 2c. Amostras da página de status (a função decide a frequência).
+  const status = await registrarVerificacoesStatus().catch((erro) => {
+    log.error("cron.status_falhou", { erro });
+    return null;
+  });
+
   // 3. Saúde (a cada 10 min).
   let saude: Record<string, unknown> | undefined;
   const ultimaSaude = Date.parse(await lerConfig(CHAVES_CRON.ultimaSaude));
@@ -165,6 +185,8 @@ export async function executarCron(): Promise<ResultadoCron> {
     criandoVerificados: criando.length,
     criandoResolvidos,
     falhas,
+    ...(webhooks && webhooks.tentadas > 0 ? { webhooks } : {}),
+    ...(status ? { status } : {}),
     ...(saude ? { saude } : {}),
   };
 

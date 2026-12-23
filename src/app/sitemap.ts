@@ -19,6 +19,7 @@ export default function sitemap(): MetadataRoute.Sitemap {
       priority: 0.7,
     })),
     { url: urlAbsoluta("/docs"), lastModified: agora, changeFrequency: "weekly", priority: 0.6 },
+    { url: urlAbsoluta("/status"), lastModified: agora, changeFrequency: "hourly", priority: 0.4 },
     { url: urlAbsoluta("/cadastrar"), changeFrequency: "monthly", priority: 0.5 },
     { url: urlAbsoluta("/termos"), lastModified: atualizacaoLegal, changeFrequency: "yearly", priority: 0.3 },
     { url: urlAbsoluta("/privacidade"), lastModified: atualizacaoLegal, changeFrequency: "yearly", priority: 0.3 },

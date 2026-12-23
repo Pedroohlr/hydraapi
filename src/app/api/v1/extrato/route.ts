@@ -3,6 +3,7 @@ import type { Prisma, TipoLancamento } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import {
   LIMITES_API,
+  LIMITE_PAGINA_PADRAO,
   TIPOS_LANCAMENTO,
   comApiPublica,
   decodificarCursor,
@@ -43,7 +44,11 @@ const esquema = z
  * ajustes), do mais recente para o mais antigo, paginados por cursor.
  */
 export async function GET(req: Request) {
-  return comApiPublica(req, LIMITES_API.extrato, async ({ usuario }) => {
+  return comApiPublica(req, LIMITES_API.extrato, async ({ usuario, teste }) => {
+    // O sandbox não movimenta carteira: o extrato é sempre vazio.
+    if (teste) {
+      return respostaOk([], { paginacao: { limite: LIMITE_PAGINA_PADRAO, tem_mais: false, proximo_cursor: null } });
+    }
     const q = validar(esquema, lerQuery(req));
     const cursor = decodificarCursor(q.cursor);
 

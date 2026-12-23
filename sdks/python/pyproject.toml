@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "hydra-sms"
+version = "0.1.0"
+description = "SDK oficial da API da Hydra (números virtuais para receber SMS). Só biblioteca padrão."
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "MIT" }
+keywords = ["hydra", "sms", "numero virtual", "otp", "api"]
+classifiers = [
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3 :: Only",
+  "Operating System :: OS Independent",
+  "Typing :: Typed",
+]
+dependencies = []
+
+[project.urls]
+Documentacao = "https://hydrapi.store/docs"
+
+[tool.setuptools]
+packages = ["hydra_sms"]
+
+[tool.setuptools.package-data]
+hydra_sms = ["py.typed"]

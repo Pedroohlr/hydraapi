@@ -11,6 +11,7 @@ import {
   validar,
 } from "@/lib/api-publica";
 import { acaoNoPedido } from "@/lib/pedidos";
+import { acaoTeste, buscarTeste, serializarTeste } from "@/lib/sandbox";
 
 const esquema = z
   .object({
@@ -27,9 +28,10 @@ const esquema = z
  * a conta suspensa: não gera cobrança.
  */
 export async function POST(req: Request, ctx: RouteContext<"/api/v1/numeros/[id]/acoes">) {
-  return comApiPublica(req, LIMITES_API.acaoNumero, async ({ usuario }) => {
+  return comApiPublica(req, LIMITES_API.acaoNumero, async ({ usuario, teste }) => {
     const { id } = await ctx.params;
     const { acao } = validar(esquema, await lerJson(req));
+    if (teste) return respostaOk(serializarTeste(await acaoTeste(await buscarTeste(usuario.id, id), acao)));
     const pedido = await buscarNumeroDaConta(usuario.id, id);
 
     const resultado = await acaoNoPedido(pedido, acao);

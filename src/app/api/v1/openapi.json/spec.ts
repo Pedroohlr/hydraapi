@@ -44,7 +44,13 @@ function respostasDeErro(codigos: CodigoErroApi[]) {
   return Object.fromEntries([...porStatus].map(([s, cs]) => [String(s), respostaErro(cs)]));
 }
 
-const ERROS_COMUNS: CodigoErroApi[] = ["nao_autenticado", "limite_requisicoes", "erro_interno"];
+const ERROS_COMUNS: CodigoErroApi[] = [
+  "nao_autenticado",
+  "permissao_negada",
+  "ip_nao_permitido",
+  "limite_requisicoes",
+  "erro_interno",
+];
 
 const cabecalhosSucesso = {
   "X-Request-Id": { $ref: "#/components/headers/XRequestId" },
@@ -117,6 +123,8 @@ export function gerarOpenApi(baseUrl: string, apiUrl: string) {
       description:
         "Compre números virtuais para receber SMS de verificação e acompanhe o código pela API. " +
         "Valores sempre em centavos de real (`moeda: \"BRL\"`), datas em ISO 8601 (UTC). " +
+        "Chaves `hyd_test_` usam o ambiente de testes (sandbox): mesmos endpoints, sem cobrança. " +
+        "Eventos em tempo real por webhooks assinados (seção `webhooks`). " +
         `Documentação completa: ${baseUrl}/docs`,
     },
     servers: [{ url: apiUrl }],
@@ -263,6 +271,7 @@ export function gerarOpenApi(baseUrl: string, apiUrl: string) {
               "produto_indisponivel",
               "idempotencia_conflito",
               "limite_conta",
+              "limite_diario_atingido",
               "indisponivel_temporariamente",
             ]),
           },
@@ -324,6 +333,53 @@ export function gerarOpenApi(baseUrl: string, apiUrl: string) {
         },
       },
     },
+    webhooks: Object.fromEntries(
+      (["numero.sms_recebido", "numero.estornado", "numero.encerrado", "carteira.recarga_confirmada"] as const).map((tipo) => [
+        tipo,
+        {
+          post: {
+            summary: `Evento ${tipo}`,
+            description:
+              "Enviado para a URL cadastrada em Minha API. Confira o header Hydra-Signature " +
+              "(t=<unix>,v1=<hex HMAC-SHA256(segredo, `<t>.<corpo bruto>`)>) e responda 2xx em até 10 s.",
+            parameters: [
+              { name: "Hydra-Event", in: "header", required: true, schema: { type: "string", const: tipo } },
+              { name: "Hydra-Delivery", in: "header", required: true, schema: { type: "string" } },
+              { name: "Hydra-Signature", in: "header", required: true, schema: { type: "string" } },
+            ],
+            requestBody: {
+              required: true,
+              content: {
+                "application/json": {
+                  schema: {
+                    type: "object",
+                    required: ["id", "tipo", "criado_em", "modo", "data"],
+                    properties: {
+                      id: { type: "string", description: "Id do evento (use para ignorar repetidos)." },
+                      tipo: { type: "string", const: tipo },
+                      criado_em: { type: "string", format: "date-time" },
+                      modo: { type: "string", enum: ["live", "teste"] },
+                      data:
+                        tipo === "carteira.recarga_confirmada"
+                          ? {
+                              type: "object",
+                              properties: {
+                                valor_centavos: { type: "integer" },
+                                saldo_centavos: { type: ["integer", "null"] },
+                                moeda: { type: "string", const: "BRL" },
+                              },
+                            }
+                          : { type: "object", properties: { numero: ref("Numero") } },
+                    },
+                  },
+                },
+              },
+            },
+            responses: { "200": { description: "Qualquer 2xx confirma o recebimento." } },
+          },
+        },
+      ]),
+    ),
     components: {
       securitySchemes: {
         ApiKey: {

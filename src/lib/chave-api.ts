@@ -1,7 +1,7 @@
 import "server-only";
 import { randomBytes, createHash } from "node:crypto";
 import { prisma } from "./prisma";
-import type { Usuario } from "@prisma/client";
+import type { ModoApi, Usuario } from "@prisma/client";
 
 /**
  * Chave de API do cliente. Diferente de senha, chave de API tem entropia alta
@@ -12,6 +12,30 @@ import type { Usuario } from "@prisma/client";
  */
 
 const PREFIXO = "hyd_live_";
+/** Chaves do sandbox: mesmos endpoints, nada de dinheiro real. */
+const PREFIXO_TESTE = "hyd_test_";
+
+export const ESCOPOS = ["leitura", "compra"] as const;
+export type Escopo = (typeof ESCOPOS)[number];
+export const MAX_IPS_POR_CHAVE = 20;
+/** Teto do limite diário configurável (R$ 100.000). */
+export const MAX_LIMITE_DIARIO_CENTAVOS = 10_000_000;
+
+export type OpcoesChave = {
+  modo?: ModoApi;
+  escopos?: Escopo[];
+  limiteDiarioCentavos?: number | null;
+  ipsPermitidos?: string[];
+};
+
+/** O que a API precisa saber da chave que autenticou a chamada. */
+export type ChaveAutenticada = {
+  id: string;
+  modo: ModoApi;
+  escopos: string[];
+  limiteDiarioCentavos: number | null;
+  ipsPermitidos: string[];
+};
 
 /** Máximo de chaves ATIVAS (não revogadas) por conta. */
 export const MAX_CHAVES_ATIVAS = 10;
@@ -27,8 +51,52 @@ function hash(chave: string): string {
 }
 
 /** Gera a chave em texto puro — só existe aqui, nunca mais depois disso. */
-function gerarChaveBruta(): string {
-  return PREFIXO + randomBytes(24).toString("base64url");
+function gerarChaveBruta(modo: ModoApi = "LIVE"): string {
+  return (modo === "TESTE" ? PREFIXO_TESTE : PREFIXO) + randomBytes(24).toString("base64url");
+}
+
+/* ----------------------------------------------------------- IPs permitidos */
+
+function ipv4ParaNumero(ip: string): number | null {
+  const p = ip.split(".");
+  if (p.length !== 4) return null;
+  let n = 0;
+  for (const parte of p) {
+    if (!/^\d{1,3}$/.test(parte)) return null;
+    const v = Number(parte);
+    if (v > 255) return null;
+    n = n * 256 + v;
+  }
+  return n;
+}
+
+/** Aceita IPv4, IPv4/CIDR (ex.: 203.0.113.0/24) e IPv6 exato. */
+export function normalizarIpPermitido(bruto: string): string | null {
+  const v = bruto.trim().toLowerCase();
+  if (!v) return null;
+  const [ip, mascara] = v.split("/");
+  if (ipv4ParaNumero(ip) !== null) {
+    if (mascara === undefined) return ip;
+    const m = Number(mascara);
+    return Number.isInteger(m) && m >= 8 && m <= 32 ? `${ip}/${m}` : null;
+  }
+  if (/^[0-9a-f:]+$/.test(ip) && ip.includes(":") && mascara === undefined) return ip;
+  return null;
+}
+
+export function ipPermitido(ip: string, lista: string[]): boolean {
+  if (lista.length === 0) return true;
+  const alvo = ip.trim().toLowerCase().replace(/^::ffff:/, "");
+  const num = ipv4ParaNumero(alvo);
+  return lista.some((item) => {
+    const [base, mascara] = item.split("/");
+    if (mascara === undefined) return base === alvo;
+    const b = ipv4ParaNumero(base);
+    if (b === null || num === null) return false;
+    const bits = Number(mascara);
+    const m = bits === 0 ? 0 : (0xffffffff << (32 - bits)) >>> 0;
+    return ((b & m) >>> 0) === ((num & m) >>> 0);
+  });
 }
 
 export class LimiteDeChaves extends Error {
@@ -52,9 +120,12 @@ export type ResultadoCriarChave =
 export async function criarChaveApiLimitada(
   usuarioId: string,
   nomeBruto: string,
+  opcoes: OpcoesChave = {},
 ): Promise<ResultadoCriarChave> {
   const nome = nomeBruto.trim().slice(0, MAX_NOME_CHAVE) || "Chave padrão";
-  const bruta = gerarChaveBruta();
+  const modo = opcoes.modo ?? "LIVE";
+  const escopos = opcoes.escopos?.length ? [...new Set(opcoes.escopos)] : [...ESCOPOS];
+  const bruta = gerarChaveBruta(modo);
 
   try {
     const registro = await prisma.$transaction(async (tx) => {
@@ -67,6 +138,10 @@ export async function criarChaveApiLimitada(
           nome,
           chaveHash: hash(bruta),
           prefixo: bruta.slice(0, PREFIXO.length + 6),
+          modo,
+          escopos,
+          limiteDiarioCentavos: opcoes.limiteDiarioCentavos ?? null,
+          ipsPermitidos: opcoes.ipsPermitidos ?? [],
         },
       });
     });
@@ -108,6 +183,10 @@ export async function listarChavesApi(usuarioId: string) {
       criadoEm: true,
       ultimoUsoEm: true,
       revogadaEm: true,
+      modo: true,
+      escopos: true,
+      limiteDiarioCentavos: true,
+      ipsPermitidos: true,
     },
   });
 }
@@ -117,9 +196,11 @@ export async function listarChavesApi(usuarioId: string) {
  * `Authorization: Bearer <chave>`). Atualiza `ultimoUsoEm` best-effort e no
  * máximo uma vez por minuto — sem isso, cada chamada viraria uma escrita.
  */
-export async function autenticarApiKey(req: Request): Promise<Usuario | null> {
+export async function autenticarApiKey(
+  req: Request,
+): Promise<{ usuario: Usuario; chave: ChaveAutenticada } | null> {
   const chave = extrairChave(req);
-  if (!chave || !chave.startsWith(PREFIXO) || chave.length > 200) return null;
+  if (!chave || !(chave.startsWith(PREFIXO) || chave.startsWith(PREFIXO_TESTE)) || chave.length > 200) return null;
 
   const registro = await prisma.chaveApi.findUnique({
     where: { chaveHash: hash(chave) },
@@ -141,7 +222,16 @@ export async function autenticarApiKey(req: Request): Promise<Usuario | null> {
       .catch(() => undefined);
   }
 
-  return registro.usuario;
+  return {
+    usuario: registro.usuario,
+    chave: {
+      id: registro.id,
+      modo: registro.modo,
+      escopos: registro.escopos,
+      limiteDiarioCentavos: registro.limiteDiarioCentavos,
+      ipsPermitidos: registro.ipsPermitidos,
+    },
+  };
 }
 
 function extrairChave(req: Request): string | null {

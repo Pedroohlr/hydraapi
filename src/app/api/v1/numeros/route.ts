@@ -27,7 +27,11 @@ import {
   lerChaveIdempotencia,
   liberarIdempotencia,
 } from "@/lib/idempotencia";
-import { comprarNumero } from "@/lib/pedidos";
+import { comprarNumero, cotarNumero } from "@/lib/pedidos";
+import { avancarTeste, comprarTeste, serializarTeste } from "@/lib/sandbox";
+import { inicioDoDia } from "@/lib/datas";
+import { formatarCentavos } from "@/lib/formato";
+import type { ChaveAutenticada } from "@/lib/chave-api";
 import { produtoAtivo } from "@/lib/produtos";
 import { urlApi } from "@/components/marketing/site";
 import { PAISES, ehServidor } from "@/lib/dominio";
@@ -66,9 +70,28 @@ const esquemaLista = z
  * para o estado atualizado de um pedido, use GET /api/v1/numeros/:id.
  */
 export async function GET(req: Request) {
-  return comApiPublica(req, LIMITES_API.listarNumeros, async ({ usuario }) => {
+  return comApiPublica(req, LIMITES_API.listarNumeros, async ({ usuario, teste }) => {
     const q = validar(esquemaLista, lerQuery(req));
     const cursor = decodificarCursor(q.cursor);
+
+    if (teste) {
+      const itensTeste = await prisma.pedidoTeste.findMany({
+        where: {
+          usuarioId: usuario.id,
+          ...(q.status?.length ? { status: { in: q.status } } : {}),
+          ...(q.produto ? { produto: q.produto } : {}),
+          ...(q.desde || q.ate
+            ? { criadoEm: { ...(q.desde ? { gte: q.desde } : {}), ...(q.ate ? { lt: q.ate } : {}) } }
+            : {}),
+          AND: [filtroCursor(cursor)],
+        },
+        orderBy: [{ criadoEm: "desc" }, { id: "desc" }],
+        take: q.limite + 1,
+      });
+      const { pagina, paginacao } = paginar(itensTeste, q.limite);
+      const atualizados = await Promise.all(pagina.map((p) => avancarTeste(p)));
+      return respostaOk(atualizados.map(serializarTeste), { paginacao });
+    }
 
     const where: Prisma.PedidoWhereInput = {
       usuarioId: usuario.id,
@@ -141,7 +164,33 @@ const esquemaCompra = z
 
 type Compra = z.output<typeof esquemaCompra>;
 
-async function executarCompra(usuarioId: string, dados: Compra): Promise<Response> {
+/**
+ * Teto de gasto diário da chave: soma das compras de hoje (Brasília) feitas
+ * com ela que não foram estornadas, mais o preço desta compra.
+ */
+async function conferirLimiteDiario(chave: ChaveAutenticada, dados: Compra) {
+  if (chave.limiteDiarioCentavos === null) return;
+  const gasto = await prisma.pedido.aggregate({
+    where: { chaveApiId: chave.id, criadoEm: { gte: inicioDoDia() }, estornadoEm: null },
+    _sum: { vendaCentavos: true },
+  });
+  const jaGasto = gasto._sum.vendaCentavos ?? 0;
+  const cotacao = await cotarNumero(dados.produto, dados.servidor as number, dados.pais).catch(() => null);
+  const preco = cotacao?.vendaCentavos ?? 0;
+  if (jaGasto + preco > chave.limiteDiarioCentavos) {
+    throw new ErroApi(
+      "limite_diario_atingido",
+      `Limite diário desta chave: ${formatarCentavos(chave.limiteDiarioCentavos)}. Já gasto hoje: ${formatarCentavos(jaGasto)}.`,
+    );
+  }
+}
+
+async function executarCompra(usuarioId: string, chave: ChaveAutenticada, dados: Compra): Promise<Response> {
+  if (chave.modo === "TESTE") {
+    const p = await comprarTeste(usuarioId, chave.id, { ...dados, servidor: dados.servidor as number });
+    return respostaOk(serializarTeste(p), { status: 201, headers: { Location: `${urlApi()}/numeros/${p.id}` } });
+  }
+  await conferirLimiteDiario(chave, dados);
   if (!(await produtoAtivo("numeros"))) {
     throw new ErroApi(
       "indisponivel_temporariamente",
@@ -157,6 +206,7 @@ async function executarCompra(usuarioId: string, dados: Compra): Promise<Respons
     operadora: dados.operadora,
     ddd: dados.ddd,
     origem: "api",
+    chaveApiId: chave.id,
     precoEsperadoCentavos: dados.preco_maximo_centavos,
   });
   if (!resultado.ok) throw erroDaCompra(resultado.codigo, resultado.erro);
@@ -173,15 +223,16 @@ async function executarCompra(usuarioId: string, dados: Compra): Promise<Respons
  * recomendado): repetir a mesma requisição nunca compra duas vezes.
  */
 export async function POST(req: Request) {
-  return comApiPublica(req, LIMITES_API.comprarNumero, async ({ usuario, requestId }) => {
+  return comApiPublica(req, LIMITES_API.comprarNumero, async ({ usuario, requestId, chave, teste }) => {
     const chaveIdem = lerChaveIdempotencia(req);
     const dados = validar(esquemaCompra, await lerJson(req));
 
-    if (usuario.bloqueadoEm) throw new ErroApi("conta_suspensa");
+    if (usuario.bloqueadoEm && !teste) throw new ErroApi("conta_suspensa");
 
     let idemId: string | null = null;
     if (chaveIdem) {
-      const estado = await iniciarIdempotencia(usuario.id, chaveIdem, ROTA_COMPRA, hashDoCorpo(dados));
+      const rota = teste ? `${ROTA_COMPRA} (teste)` : ROTA_COMPRA;
+      const estado = await iniciarIdempotencia(usuario.id, chaveIdem, rota, hashDoCorpo(dados));
       if (estado.tipo === "repetida") {
         return Response.json(estado.resposta, {
           status: estado.statusHttp,
@@ -193,7 +244,7 @@ export async function POST(req: Request) {
 
     let resposta: Response;
     try {
-      resposta = await executarCompra(usuario.id, dados);
+      resposta = await executarCompra(usuario.id, chave, dados);
     } catch (erro) {
       resposta = respostaDeErro(erro, requestId, { rota: ROTA_COMPRA, usuarioId: usuario.id });
     }

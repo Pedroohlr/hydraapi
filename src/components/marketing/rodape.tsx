@@ -28,6 +28,7 @@ export function Rodape() {
             <li><NextLink href="/#precos" className="hover:text-foreground">Preços</NextLink></li>
             <li><NextLink href="/numero-virtual" className="hover:text-foreground">Serviços</NextLink></li>
             <li><NextLink href="/docs" className="hover:text-foreground">Documentação da API</NextLink></li>
+            <li><NextLink href="/status" className="hover:text-foreground">Status</NextLink></li>
             <li><NextLink href="/#faq" className="hover:text-foreground">Perguntas frequentes</NextLink></li>
           </ul>
         </nav>

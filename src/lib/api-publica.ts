@@ -3,7 +3,7 @@ import { randomBytes } from "node:crypto";
 import { z } from "zod";
 import type { Lancamento, Pedido, Usuario } from "@prisma/client";
 import { prisma } from "./prisma";
-import { autenticarApiKey } from "./chave-api";
+import { autenticarApiKey, ipPermitido, type ChaveAutenticada, type Escopo } from "./chave-api";
 import { cabecalhosLimite, consumirLimite } from "./limite-taxa";
 import { log } from "./log";
 import { ErroApi, corpoErro } from "./erros-api";
@@ -22,19 +22,19 @@ import type { Mensagem } from "./meusms";
 
 /* ------------------------------------------------------------------ limites */
 
-export type LimiteRota = { rota: string; max: number; janelaMs: number };
+export type LimiteRota = { rota: string; max: number; janelaMs: number; escopo: Escopo };
 
 const MINUTO = 60_000;
 
 /** Limites por conta e por rota. A documentação e o OpenAPI leem daqui. */
 export const LIMITES_API = {
-  saldo: { rota: "GET /saldo", max: 120, janelaMs: MINUTO },
-  catalogo: { rota: "GET /catalogo", max: 60, janelaMs: MINUTO },
-  extrato: { rota: "GET /extrato", max: 60, janelaMs: MINUTO },
-  listarNumeros: { rota: "GET /numeros", max: 60, janelaMs: MINUTO },
-  comprarNumero: { rota: "POST /numeros", max: 30, janelaMs: MINUTO },
-  consultarNumero: { rota: "GET /numeros/:id", max: 120, janelaMs: MINUTO },
-  acaoNumero: { rota: "POST /numeros/:id/acoes", max: 60, janelaMs: MINUTO },
+  saldo: { rota: "GET /saldo", max: 120, janelaMs: MINUTO, escopo: "leitura" },
+  catalogo: { rota: "GET /catalogo", max: 60, janelaMs: MINUTO, escopo: "leitura" },
+  extrato: { rota: "GET /extrato", max: 60, janelaMs: MINUTO, escopo: "leitura" },
+  listarNumeros: { rota: "GET /numeros", max: 60, janelaMs: MINUTO, escopo: "leitura" },
+  comprarNumero: { rota: "POST /numeros", max: 30, janelaMs: MINUTO, escopo: "compra" },
+  consultarNumero: { rota: "GET /numeros/:id", max: 120, janelaMs: MINUTO, escopo: "leitura" },
+  acaoNumero: { rota: "POST /numeros/:id/acoes", max: 60, janelaMs: MINUTO, escopo: "compra" },
 } as const satisfies Record<string, LimiteRota>;
 
 /** Teto por IP, somando todas as rotas, antes de olhar a chave. */
@@ -45,15 +45,21 @@ export const LIMITE_FALHAS_AUTH = { max: 20, janelaMs: 10 * MINUTO };
 
 /* ------------------------------------------------------------------ wrapper */
 
-export type ContextoApi = { usuario: Usuario; requestId: string };
+export type ContextoApi = { usuario: Usuario; requestId: string; chave: ChaveAutenticada; teste: boolean };
 
 export function gerarRequestId(): string {
   return "req_" + randomBytes(12).toString("base64url");
 }
 
+/** Mesmo critério de `ipCliente` (auth.ts): IP_HEADER, depois X-Forwarded-For. */
 function ipDoCliente(req: Request): string {
+  const preferido = process.env.IP_HEADER?.trim().toLowerCase();
+  if (preferido) {
+    const v = req.headers.get(preferido)?.split(",")[0]?.trim();
+    if (v) return v.slice(0, 64);
+  }
   const encaminhado = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim();
-  return encaminhado || req.headers.get("x-real-ip")?.trim() || "desconhecido";
+  return (encaminhado || req.headers.get("x-real-ip")?.trim() || "desconhecido").slice(0, 64);
 }
 
 /** Consulta o contador de falhas sem incrementar. */
@@ -77,6 +83,7 @@ export async function comApiPublica(
   const requestId = gerarRequestId();
   const inicio = Date.now();
   let usuarioId: string | undefined;
+  let modo: "live" | "teste" | undefined;
   let cabecalhos: Record<string, string> = {};
   let resposta: Response;
 
@@ -97,8 +104,8 @@ export async function comApiPublica(
       );
     }
 
-    const usuario = await autenticarApiKey(req);
-    if (!usuario) {
+    const auth = await autenticarApiKey(req);
+    if (!auth) {
       await consumirLimite(
         `api:auth-falha:${ip}`,
         LIMITE_FALHAS_AUTH.max,
@@ -108,13 +115,27 @@ export async function comApiPublica(
         cabecalhos: { "WWW-Authenticate": 'ApiKey header="X-Api-Key"' },
       });
     }
+    const { usuario, chave } = auth;
     usuarioId = usuario.id;
+    modo = chave.modo === "TESTE" ? "teste" : "live";
+
+    if (!ipPermitido(ip, chave.ipsPermitidos)) {
+      throw new ErroApi("ip_nao_permitido", `Esta chave de API não aceita requisições do IP ${ip}.`);
+    }
+    if (!chave.escopos.includes(limite.escopo)) {
+      throw new ErroApi(
+        "permissao_negada",
+        limite.escopo === "compra"
+          ? "Esta chave é só de leitura: não pode comprar nem agir em números."
+          : "Esta chave não tem permissão de leitura.",
+      );
+    }
 
     const porRota = await consumirLimite(`api:${usuario.id}:${limite.rota}`, limite.max, limite.janelaMs);
     cabecalhos = cabecalhosLimite(porRota);
     if (porRota.excedeu) throw new ErroApi("limite_requisicoes");
 
-    resposta = await handler({ usuario, requestId });
+    resposta = await handler({ usuario, requestId, chave, teste: chave.modo === "TESTE" });
   } catch (erro) {
     resposta = respostaDeErro(erro, requestId, { rota: limite.rota, usuarioId });
   }
@@ -123,6 +144,7 @@ export async function comApiPublica(
     if (!resposta.headers.has(k)) resposta.headers.set(k, v);
   }
   resposta.headers.set("X-Request-Id", requestId);
+  if (modo) resposta.headers.set("Hydra-Mode", modo);
   resposta.headers.set("Cache-Control", "no-store");
 
   const dados = {

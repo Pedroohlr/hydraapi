@@ -60,6 +60,8 @@ export type DadosCompra = {
   operadora?: string;
   ddd?: number;
   origem?: "web" | "api";
+  /** Chave de API que fez a compra (para o limite diário por chave). */
+  chaveApiId?: string;
   /** Preço que o cliente viu. Se o atual for maior, a compra é recusada. */
   precoEsperadoCentavos?: number;
 };
@@ -349,6 +351,7 @@ export async function comprarNumero(dados: DadosCompra): Promise<ResultadoCompra
           vendaCentavos,
           status: "CRIANDO",
           origem,
+          chaveApiId: dados.chaveApiId ?? null,
         },
       });
 
@@ -598,7 +601,11 @@ export async function estornarManual(
     return true;
   });
 
-  if (feito) void enviarEstorno(pedidoId, "manual", texto);
+  if (feito) {
+    void enviarEstorno(pedidoId, "manual", texto);
+    const antes = await prisma.pedido.findUnique({ where: { id: pedidoId } });
+    if (antes) avisarMudancas({ ...antes, estornadoEm: null }, antes);
+  }
   return feito ? { ok: true } : { ok: false, erro: "Este pedido já foi estornado." };
 }
 
@@ -656,6 +663,22 @@ async function aplicarEstado(pedido: Pedido, doProvedor: PedidoProvedor): Promis
  * fornecedor, que é compartilhado por todos os clientes.
  */
 export async function sincronizar(
+  pedido: Pedido,
+  opcoes?: { maxIdadeMs?: number },
+): Promise<Pedido> {
+  const depois = await sincronizarSemAvisar(pedido, opcoes);
+  if (depois !== pedido) avisarMudancas(pedido, depois);
+  return depois;
+}
+
+/** Webhooks do cliente (sms recebido, estornado, encerrado). Fora do caminho crítico. */
+function avisarMudancas(antes: Pedido, depois: Pedido) {
+  void import("./eventos-pedido")
+    .then((m) => m.notificarMudancas(antes, depois))
+    .catch((erro) => log.warn("pedido.webhook_falhou", { pedidoId: depois.id, erro }));
+}
+
+async function sincronizarSemAvisar(
   pedido: Pedido,
   opcoes?: { maxIdadeMs?: number },
 ): Promise<Pedido> {

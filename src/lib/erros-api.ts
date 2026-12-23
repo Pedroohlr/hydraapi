@@ -46,6 +46,17 @@ export const ERROS_API = {
     descricao:
       "Conta suspensa: compras são recusadas, mas consultas e ações em pedidos existentes continuam liberadas.",
   },
+  permissao_negada: {
+    status: 403,
+    mensagem: "Esta chave de API não tem permissão para esta operação.",
+    descricao:
+      "A chave não tem o escopo exigido (ex.: chave só de leitura tentando comprar). Crie uma chave com o escopo certo em Minha API.",
+  },
+  ip_nao_permitido: {
+    status: 403,
+    mensagem: "Esta chave de API não aceita requisições a partir deste endereço IP.",
+    descricao: "A chave tem lista de IPs permitidos e o IP de origem não está nela.",
+  },
   nao_encontrado: {
     status: 404,
     mensagem: "Recurso não encontrado.",
@@ -100,6 +111,12 @@ export const ERROS_API = {
     mensagem: "Limite da conta atingido (números simultâneos ou compras por dia).",
     descricao:
       "Limite antifraude da conta: números ativos ao mesmo tempo ou compras no dia. Conclua/cancele pedidos ou aguarde.",
+  },
+  limite_diario_atingido: {
+    status: 429,
+    mensagem: "O limite de gasto diário desta chave foi atingido. Ele renova à meia-noite (Brasília).",
+    descricao:
+      "As compras feitas hoje com esta chave chegaram ao teto definido nela. Nada foi cobrado. Ajuste o limite em Minha API ou aguarde o dia seguinte.",
   },
   erro_interno: {
     status: 500,

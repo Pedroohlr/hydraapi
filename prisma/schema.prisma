@@ -115,6 +115,8 @@ model Usuario {
   contasNoFornecedor  UsuarioFornecedor[]
   chavesApi           ChaveApi[]
   tickets             Ticket[]
+  webhooks            EndpointWebhook[]
+  pedidosTeste        PedidoTeste[]
   tokens              TokenUsuario[]
   interesses          InteresseProduto[]
   emails              EnvioEmail[]
@@ -216,6 +218,16 @@ model ChaveApi {
   /// inteiro em lugar nenhum (nem nós temos mais o texto puro depois daqui).
   prefixo   String
   nome      String  @default("Chave padrão")
+
+  /// LIVE mexe em saldo real; TESTE é o sandbox (pedidos em PedidoTeste).
+  modo                 ModoApi  @default(LIVE)
+  /// "leitura" (saldo, catálogo, extrato, consultar números) e/ou "compra"
+  /// (comprar e agir nos números).
+  escopos              String[] @default(["leitura", "compra"])
+  /// Teto de gasto por dia (Brasília) das compras feitas com esta chave.
+  limiteDiarioCentavos Int?
+  /// IPs/CIDRs autorizados. Vazio = qualquer IP.
+  ipsPermitidos        String[] @default([])
 
   ultimoUsoEm DateTime?
   revogadaEm  DateTime?
@@ -337,6 +349,8 @@ model Pedido {
   smsRecebidoEm DateTime?
   /// De onde veio a compra: "web" ou "api".
   origem        String    @default("web")
+  /// Chave de API que fez a compra (limite diário por chave).
+  chaveApiId    String?
   /// Código interno do erro quando a compra falhou (ErroMeuSms.codigo).
   erroCodigo    String?
   /// Quantas vezes seguidas o fornecedor respondeu 404 para esse pedido.
@@ -491,5 +505,121 @@ model EnvioEmail {
 
   @@index([usuarioId, criadoEm])
   @@index([modelo, criadoEm])
+  @@index([criadoEm])
+}
+
+enum ModoApi {
+  LIVE
+  TESTE
+}
+
+/// Webhook cadastrado pelo cliente. O segredo de assinatura fica cifrado
+/// (AES-256-GCM com chave derivada do JWT_SECRET).
+model EndpointWebhook {
+  id             String    @id @default(cuid())
+  usuarioId      String
+  usuario        Usuario   @relation(fields: [usuarioId], references: [id], onDelete: Cascade)
+  url            String
+  descricao      String?
+  eventos        String[]
+  modo           ModoApi   @default(LIVE)
+  segredoCifrado String
+  ativo          Boolean   @default(true)
+  /// Falhas seguidas; ao passar do teto o endpoint é desativado e o cliente avisado.
+  falhasSeguidas Int       @default(0)
+  desativadoEm   DateTime?
+  criadoEm       DateTime  @default(now())
+  atualizadoEm   DateTime  @updatedAt
+
+  entregas EntregaWebhook[]
+
+  @@index([usuarioId])
+}
+
+enum StatusEntregaWebhook {
+  PENDENTE
+  ENTREGUE
+  FALHOU
+}
+
+model EntregaWebhook {
+  id                String               @id @default(cuid())
+  endpointId        String
+  endpoint          EndpointWebhook      @relation(fields: [endpointId], references: [id], onDelete: Cascade)
+  eventoId          String
+  tipo              String
+  payload           Json
+  status            StatusEntregaWebhook @default(PENDENTE)
+  tentativas        Int                  @default(0)
+  proximaTentativaEm DateTime            @default(now())
+  ultimoStatusHttp  Int?
+  ultimoErro        String?
+  duracaoMs         Int?
+  entregueEm        DateTime?
+  criadoEm          DateTime             @default(now())
+
+  @@index([status, proximaTentativaEm])
+  @@index([endpointId, criadoEm])
+}
+
+/// Números comprados com chave de TESTE (sandbox). Tabela separada de
+/// propósito: nada aqui entra em saldo, ledger ou métricas.
+model PedidoTeste {
+  id            String       @id @default(cuid())
+  usuarioId     String
+  usuario       Usuario      @relation(fields: [usuarioId], references: [id], onDelete: Cascade)
+  chaveApiId    String?
+  produto       String
+  servidor      Int
+  pais          String       @default("brazil")
+  operadora     String?
+  ddd           Int?
+  telefone      String
+  status        StatusPedido @default(AGUARDANDO)
+  mensagens     Json         @default("[]")
+  recebeuSms    Boolean      @default(false)
+  vendaCentavos Int
+  estornadoEm   DateTime?
+  motivoEstorno String?
+  smsRecebidoEm DateTime?
+  expiraEm      DateTime
+  criadoEm      DateTime     @default(now())
+  atualizadoEm  DateTime     @updatedAt
+
+  @@index([usuarioId, criadoEm])
+}
+
+/// Amostra de saúde de cada componente (cron, a cada 5 min) para /status.
+model VerificacaoStatus {
+  id         String   @id @default(cuid())
+  componente String
+  ok         Boolean
+  latenciaMs Int?
+  detalhe    String?
+  criadoEm   DateTime @default(now())
+
+  @@index([componente, criadoEm])
+  @@index([criadoEm])
+}
+
+enum StatusIncidente {
+  INVESTIGANDO
+  IDENTIFICADO
+  MONITORANDO
+  RESOLVIDO
+}
+
+/// Incidente publicado na página de status (escrito pelo admin).
+model Incidente {
+  id          String          @id @default(cuid())
+  titulo      String
+  mensagem    String
+  componentes String[]
+  status      StatusIncidente @default(INVESTIGANDO)
+  autorId     String
+  criadoEm    DateTime        @default(now())
+  atualizadoEm DateTime       @updatedAt
+  resolvidoEm DateTime?
+
   @@index([criadoEm])
 }

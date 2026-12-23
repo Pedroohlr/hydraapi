@@ -1,0 +1,41 @@
+{
+  "name": "@hydra/sms",
+  "version": "0.1.0",
+  "description": "SDK oficial da API da Hydra (números virtuais para receber SMS). Sem dependências.",
+  "license": "MIT",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "sideEffects": false,
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "npm run build && node --test test/",
+    "prepublishOnly": "npm run build"
+  },
+  "keywords": [
+    "hydra",
+    "sms",
+    "numero-virtual",
+    "otp",
+    "api"
+  ],
+  "homepage": "https://hydrapi.store/docs",
+  "devDependencies": {
+    "typescript": "^5.6.0"
+  }
+}

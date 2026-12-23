@@ -42,6 +42,9 @@ const ROTULO_ACAO: Record<string, string> = {
   "ticket.responder": "Resposta a ticket",
   "ticket.fechar": "Ticket fechado",
   "ticket.reabrir": "Ticket reaberto",
+  "incidente.criar": "Incidente publicado",
+  "incidente.atualizar": "Incidente atualizado",
+  "incidente.resolver": "Incidente resolvido",
 };
 
 function hrefAlvo(tipo: string, id: string | null): string | null {
@@ -49,6 +52,7 @@ function hrefAlvo(tipo: string, id: string | null): string | null {
   if (tipo === "usuario") return `/admin/usuarios/${id}`;
   if (tipo === "pedido") return `/admin/pedidos/${id}`;
   if (tipo === "ticket") return `/admin/suporte/${id}`;
+  if (tipo === "incidente") return "/admin/status";
   return null;
 }
 

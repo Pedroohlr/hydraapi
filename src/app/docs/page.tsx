@@ -24,7 +24,7 @@ import { VALIDADE_IDEMPOTENCIA_MS } from "@/lib/idempotencia";
 import { MAX_CHAVES_ATIVAS } from "@/lib/chave-api";
 import { ACRESCIMO_DDD, INFO_SERVIDOR, PAISES, SERVIDORES } from "@/lib/dominio";
 import { BlocoCodigo, ExemploCodigo, ProvedorLinguagem } from "./exemplo-codigo";
-import { exemplosFluxoCompleto, gerarExemplos } from "./exemplos";
+import { exemplosFluxoCompleto, exemplosWebhook, gerarExemplos } from "./exemplos";
 
 export const metadata: Metadata = {
   title: "Documentação da API",
@@ -62,6 +62,7 @@ const PEDIDO_EXEMPLO = {
   motivoEstorno: null,
   smsRecebidoEm: null,
   origem: "api",
+  chaveApiId: null,
   erroCodigo: null,
   falhasNaoEncontrado: 0,
   expiraEm: mais(20 * 60),
@@ -189,6 +190,10 @@ const INDICE = [
   { id: "idempotencia", titulo: "Idempotência" },
   { id: "paginacao", titulo: "Paginação" },
   { id: "ciclo-de-vida", titulo: "Ciclo de vida do número" },
+  { id: "sandbox", titulo: "Ambiente de testes" },
+  { id: "permissoes", titulo: "Permissões e segurança" },
+  { id: "webhooks", titulo: "Webhooks" },
+  { id: "sdks", titulo: "SDKs" },
   { id: "endpoints", titulo: "Endpoints", filhos: true },
   { id: "get-saldo", titulo: "GET /saldo", nivel: 2 },
   { id: "get-extrato", titulo: "GET /extrato", nivel: 2 },
@@ -527,8 +532,9 @@ export default async function DocsPage() {
               <p className="text-sm text-muted">
                 Envie sua chave no header <Codigo>X-Api-Key</Codigo> em todas as chamadas (também aceitamos{" "}
                 <Codigo>Authorization: Bearer &lt;chave&gt;</Codigo>). As chaves começam com{" "}
-                <Codigo>hyd_live_</Codigo>, aparecem uma única vez ao serem geradas e podem ser revogadas a qualquer
-                momento. Cada conta pode ter até {MAX_CHAVES_ATIVAS} chaves ativas — use uma por sistema.
+                <Codigo>hyd_live_</Codigo> (produção) ou <Codigo>hyd_test_</Codigo> (
+                <a href="#sandbox" className="underline">ambiente de testes</a>), aparecem uma única vez ao serem
+                geradas e podem ser revogadas a qualquer momento. Cada conta pode ter até {MAX_CHAVES_ATIVAS} chaves ativas — use uma por sistema.
               </p>
               <ExemploCodigo exemplos={gerarExemplos({ base, metodo: "GET", caminho: "/saldo" })} />
               <div className="rounded-xl border border-warning/50 bg-warning/5 p-4 text-sm">
@@ -705,6 +711,129 @@ export default async function DocsPage() {
                 </li>
                 <li>O número costuma valer cerca de 20 minutos (veja <Codigo>expira_em</Codigo>).</li>
               </ul>
+            </Secao>
+
+            <Secao id="sandbox" titulo="Ambiente de testes (sandbox)">
+              <p className="text-sm text-muted">
+                Gere uma chave do tipo <strong>Teste</strong> em Minha API (ela começa com <Codigo>hyd_test_</Codigo>) e
+                use exatamente os mesmos endpoints. Nada é cobrado, nenhum número real é reservado e os pedidos de teste
+                não aparecem nos números de produção. As respostas trazem o header <Codigo>Hydra-Mode: teste</Codigo>.
+              </p>
+              <Tabela
+                cabecalho={["Situação", "Como provocar", "O que acontece"]}
+                linhas={[
+                  ["SMS chega", <span key="a">qualquer produto do catálogo</span>, "O código 123456 chega cerca de 10 s após a compra. O número expira em 10 min (concluído)."],
+                  ["SMS não chega", <Codigo key="b">produto: &quot;teste_sem_sms&quot;</Codigo>, "Nenhum SMS. Em 2 min expira, estornado = true, e os webhooks numero.estornado e numero.encerrado disparam."],
+                  ["Sem estoque", <Codigo key="c">produto: &quot;teste_sem_estoque&quot;</Codigo>, "A compra responde 409 sem_estoque."],
+                  ["Sem saldo", <Codigo key="d">produto: &quot;teste_saldo_insuficiente&quot;</Codigo>, "A compra responde 402 saldo_insuficiente."],
+                ]}
+              />
+              <ul className="list-disc pl-5 space-y-1.5 text-sm text-muted">
+                <li>
+                  <Codigo>GET /saldo</Codigo> devolve sempre R$ 1.000,00 e <Codigo>GET /extrato</Codigo> vem vazio.
+                </li>
+                <li>Os preços seguem o catálogo real, para você validar a lógica de preço máximo.</li>
+                <li>
+                  As ações (<Codigo>finish</Codigo>, <Codigo>cancel</Codigo>, <Codigo>ban</Codigo>,{" "}
+                  <Codigo>resend</Codigo>) seguem as mesmas regras de estado da produção. <Codigo>resend</Codigo> entrega o
+                  código 654321.
+                </li>
+                <li>
+                  Webhooks de teste vão só para endpoints cadastrados como <strong>Teste</strong>. Sem nenhuma consulta, o
+                  estado avança em até 1 minuto.
+                </li>
+              </ul>
+            </Secao>
+
+            <Secao id="permissoes" titulo="Permissões e segurança das chaves">
+              <p className="text-sm text-muted">
+                Ao gerar a chave, em “Permissões e restrições”, você pode limitar o que ela faz. Assim, uma chave vazada
+                causa o menor estrago possível.
+              </p>
+              <Tabela
+                cabecalho={["Restrição", "Efeito", "Erro quando barra"]}
+                linhas={[
+                  ["Só leitura", "Saldo, catálogo, extrato e consultas. Compras e ações são recusadas.", <Codigo key="a">403 permissao_negada</Codigo>],
+                  ["Limite de gasto por dia", "Soma das compras de hoje (horário de Brasília) feitas com a chave, sem contar estornos. Renova à meia-noite.", <Codigo key="b">429 limite_diario_atingido</Codigo>],
+                  ["IPs permitidos", "A chave só funciona a partir dos IPs/faixas informados (IPv4, CIDR ou IPv6).", <Codigo key="c">403 ip_nao_permitido</Codigo>],
+                ]}
+              />
+            </Secao>
+
+            <Secao id="webhooks" titulo="Webhooks">
+              <p className="text-sm text-muted">
+                Cadastre a URL do seu servidor em Minha API e receba um <Codigo>POST</Codigo> no momento em que algo
+                acontece, sem precisar consultar o pedido de tempos em tempos.
+              </p>
+              <Tabela
+                cabecalho={["Evento", "Quando", "data"]}
+                linhas={[
+                  [<Codigo key="a">numero.sms_recebido</Codigo>, "O primeiro SMS chegou.", <span key="a2">{"{ numero }"} (o mesmo objeto de GET /numeros/:id)</span>],
+                  [<Codigo key="b">numero.estornado</Codigo>, "O valor voltou para o saldo (sem SMS, cancelado, falha).", <span key="b2">{"{ numero }"}</span>],
+                  [<Codigo key="c">numero.encerrado</Codigo>, "O número chegou a um estado final.", <span key="c2">{"{ numero }"}</span>],
+                  [<Codigo key="d">carteira.recarga_confirmada</Codigo>, "Uma recarga foi paga.", <span key="d2">{"{ valor_centavos, saldo_centavos, moeda }"}</span>],
+                  [<Codigo key="e">webhook.teste</Codigo>, "Botão “Testar” em Minha API.", <span key="e2">{"{ mensagem }"}</span>],
+                ]}
+              />
+              <h3 className="text-base font-semibold pt-2">Formato da chamada</h3>
+              <pre className="mono text-xs bg-surface-secondary rounded-xl p-3 overflow-x-auto">{`POST https://seu-sistema.com/webhooks/hydra
+Content-Type: application/json
+Hydra-Event: numero.sms_recebido
+Hydra-Delivery: <id da entrega>
+Hydra-Signature: t=1766500000,v1=5f2b…
+
+{
+  "id": "evt_8sK2…",
+  "tipo": "numero.sms_recebido",
+  "criado_em": "2026-12-23T14:30:10.000Z",
+  "modo": "live",
+  "data": { "numero": { "id": "…", "status": "RECEBIDO", "mensagens": [{ "codigo": "482913", … }], … } }
+}`}</pre>
+              <ul className="list-disc pl-5 space-y-1.5 text-sm text-muted">
+                <li>Responda com qualquer status 2xx em até 10 segundos. Processe o evento em segundo plano.</li>
+                <li>
+                  Sem 2xx, reenviamos com intervalos crescentes (1 min, 5 min, 30 min, 2 h, 6 h e 12 h). Depois de 50
+                  falhas seguidas, o webhook é pausado; reative em Minha API.
+                </li>
+                <li>
+                  A entrega é “pelo menos uma vez”: o mesmo evento pode chegar mais de uma vez. Use o <Codigo>id</Codigo>{" "}
+                  do evento para ignorar repetidos.
+                </li>
+                <li>Só aceitamos URLs https públicas.</li>
+              </ul>
+              <h3 className="text-base font-semibold pt-2">Conferindo a assinatura</h3>
+              <p className="text-sm text-muted">
+                Calcule o HMAC-SHA256 de <Codigo>{"<t>.<corpo bruto>"}</Codigo> com o segredo do webhook (
+                <Codigo>whsec_…</Codigo>) e compare com <Codigo>v1</Codigo> em tempo constante. Recuse se{" "}
+                <Codigo>t</Codigo> tiver mais de 5 minutos, para evitar reenvio malicioso.
+              </p>
+              <ExemploCodigo exemplos={exemplosWebhook()} />
+            </Secao>
+
+            <Secao id="sdks" titulo="SDKs">
+              <p className="text-sm text-muted">
+                Bibliotecas oficiais, sem dependências, com tipos, novas tentativas automáticas,{" "}
+                <Codigo>Idempotency-Key</Codigo> gerada sozinha, espera pelo SMS e conferência de assinatura de webhook.
+                O código fica na pasta <Codigo>sdks/</Codigo> do repositório; a publicação no npm e no PyPI vem em breve.
+              </p>
+              <pre className="mono text-xs bg-surface-secondary rounded-xl p-3 overflow-x-auto">{`// JavaScript / TypeScript
+import { Hydra } from "@hydra/sms";
+const hydra = new Hydra({ apiKey: process.env.HYDRA_API_KEY });
+const numero = await hydra.numeros.comprar({ produto: "whatsapp", servidor: 1 });
+const comSms = await hydra.numeros.aguardarSms(numero.id);
+
+# Python
+from hydra_sms import Hydra
+hydra = Hydra(api_key=os.environ["HYDRA_API_KEY"])
+numero = hydra.numeros.comprar(produto="whatsapp", servidor=1)
+com_sms = hydra.numeros.aguardar_sms(numero["id"])`}</pre>
+              <p className="text-sm text-muted">
+                Disponibilidade da API e incidentes em tempo real:{" "}
+                <NextLink href="/status" className="underline">
+                  página de status
+                </NextLink>
+                .
+              </p>
             </Secao>
 
             <Secao id="endpoints" titulo="Endpoints">

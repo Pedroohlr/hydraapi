@@ -159,3 +159,60 @@ else:
 
   return { curl, node, python };
 }
+
+/** Conferência da assinatura do webhook (Hydra-Signature). */
+export function exemplosWebhook(): Record<Linguagem, string> {
+  return {
+    curl: [
+      "# Cabeçalho recebido: Hydra-Signature: t=1766500000,v1=<hex>",
+      "# Assine \"<t>.<corpo bruto>\" com o segredo (HMAC-SHA256) e compare com v1:",
+      "printf '%s.%s' \"$T\" \"$CORPO\" | openssl dgst -sha256 -hmac \"$WHSEC\" | awk '{print $2}'",
+    ].join("\n"),
+    node: [
+      'import crypto from "node:crypto";',
+      'import express from "express";',
+      "",
+      "const app = express();",
+      "// Use o corpo BRUTO: re-serializar o JSON muda os bytes e quebra a assinatura.",
+      'app.post("/webhooks/hydra", express.raw({ type: "application/json" }), (req, res) => {',
+      '  const cab = req.get("Hydra-Signature") ?? "";',
+      '  const { t, v1 } = Object.fromEntries(cab.split(",").map((p) => p.split("=")));',
+      "  const esperado = crypto",
+      '    .createHmac("sha256", process.env.HYDRA_WEBHOOK_SECRET)',
+      "    .update(`${t}.${req.body}`)",
+      '    .digest("hex");',
+      "  const valido =",
+      "    v1 && v1.length === esperado.length &&",
+      "    crypto.timingSafeEqual(Buffer.from(v1), Buffer.from(esperado)) &&",
+      "    Math.abs(Date.now() / 1000 - Number(t)) < 300;",
+      "  if (!valido) return res.sendStatus(400);",
+      "",
+      "  const evento = JSON.parse(req.body);",
+      '  if (evento.tipo === "numero.sms_recebido") {',
+      "    console.log(evento.data.numero.mensagens[0].codigo);",
+      "  }",
+      "  res.sendStatus(200); // responda 2xx rápido; processe em segundo plano",
+      "});",
+    ].join("\n"),
+    python: [
+      "import hashlib, hmac, json, os, time",
+      "from flask import Flask, request",
+      "",
+      "app = Flask(__name__)",
+      "SEGREDO = os.environ['HYDRA_WEBHOOK_SECRET'].encode()",
+      "",
+      "@app.post('/webhooks/hydra')",
+      "def hydra():",
+      "    corpo = request.get_data()  # bytes brutos",
+      "    partes = dict(p.split('=', 1) for p in request.headers.get('Hydra-Signature', '').split(','))",
+      "    t, v1 = partes.get('t', ''), partes.get('v1', '')",
+      "    esperado = hmac.new(SEGREDO, f'{t}.'.encode() + corpo, hashlib.sha256).hexdigest()",
+      "    if not hmac.compare_digest(v1, esperado) or abs(time.time() - int(t or 0)) > 300:",
+      "        return '', 400",
+      "    evento = json.loads(corpo)",
+      "    if evento['tipo'] == 'numero.sms_recebido':",
+      "        print(evento['data']['numero']['mensagens'][0]['codigo'])",
+      "    return '', 200",
+    ].join("\n"),
+  };
+}

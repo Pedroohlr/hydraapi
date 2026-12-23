@@ -7,6 +7,7 @@ import { inicioDoDia } from "./datas";
 import { formatarCentavos } from "./formato";
 import { alertar } from "./alertas";
 import { log } from "./log";
+import { emitirEvento } from "./webhooks";
 import {
   enviarCheckoutAbandonado,
   enviarContaSuspensa,
@@ -331,6 +332,15 @@ async function creditarRecarga(sessao: Stripe.Checkout.Session): Promise<string>
     metodo: metodo ?? undefined,
     pagamentoId: pagamento.id,
   }).catch((erro) => log.warn("email.recibo_falhou", { erro }));
+
+  void (async () => {
+    const u = await prisma.usuario.findUnique({ where: { id: pagamento.usuarioId }, select: { saldoCentavos: true } });
+    await emitirEvento(pagamento.usuarioId, "carteira.recarga_confirmada", {
+      valor_centavos: pagamento.centavos,
+      saldo_centavos: u?.saldoCentavos ?? null,
+      moeda: "BRL",
+    });
+  })().catch(() => undefined);
 
   return `creditado ${pagamento.centavos} centavos para ${pagamento.usuarioId}`;
 }

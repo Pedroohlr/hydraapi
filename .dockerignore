@@ -32,3 +32,6 @@ DEPLOY.md
 README.md
 AGENTS.md
 CLAUDE.md
+
+# SDKs (pacotes separados, fora do app)
+sdks

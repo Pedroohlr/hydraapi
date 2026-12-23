@@ -7,6 +7,7 @@ import {
 } from "@/lib/api-publica";
 import { log } from "@/lib/log";
 import { pedidoEncerrado, sincronizar } from "@/lib/pedidos";
+import { buscarTeste, serializarTeste } from "@/lib/sandbox";
 
 /**
  * GET /api/v1/numeros/:id — estado atual do número, com o SMS se já chegou.
@@ -14,8 +15,9 @@ import { pedidoEncerrado, sincronizar } from "@/lib/pedidos";
  * devolve o último estado conhecido (veja `atualizado_em`).
  */
 export async function GET(req: Request, ctx: RouteContext<"/api/v1/numeros/[id]">) {
-  return comApiPublica(req, LIMITES_API.consultarNumero, async ({ usuario, requestId }) => {
+  return comApiPublica(req, LIMITES_API.consultarNumero, async ({ usuario, requestId, teste }) => {
     const { id } = await ctx.params;
+    if (teste) return respostaOk(serializarTeste(await buscarTeste(usuario.id, id)));
     const pedido = await buscarNumeroDaConta(usuario.id, id);
     if (pedidoEncerrado(pedido.status)) return respostaOk(serializarNumero(pedido));
 

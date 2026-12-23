@@ -27,6 +27,7 @@ export default async function LayoutAdmin({ children }: { children: React.ReactN
       icone: "lucide:life-buoy",
     },
     { href: "/admin/emails", rotulo: "E-mails", icone: "lucide:mail" },
+    { href: "/admin/status", rotulo: "Status", icone: "lucide:activity" },
     { href: "/admin/auditoria", rotulo: "Auditoria", icone: "lucide:scroll-text" },
     { href: "/admin/config", rotulo: "Configurações", icone: "lucide:settings" },
     { href: "/app", rotulo: "Ver como cliente", icone: "lucide:external-link" },
