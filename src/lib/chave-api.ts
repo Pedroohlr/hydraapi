@@ -1,3 +1,4 @@
+import "server-only";
 import { randomBytes, createHash } from "node:crypto";
 import { prisma } from "./prisma";
 import type { Usuario } from "@prisma/client";

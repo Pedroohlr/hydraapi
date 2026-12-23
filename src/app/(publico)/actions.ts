@@ -1,7 +1,6 @@
 "use server";
 
 import { redirect } from "next/navigation";
-import { randomBytes } from "node:crypto";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { criarSessao, encerrarSessao, hashSenha, verificarSenha } from "@/lib/auth";
@@ -42,7 +41,6 @@ export async function cadastrar(
       senhaHash: await hashSenha(senha),
       papel: primeiro ? "ADMIN" : "CLIENTE",
       // A verificação é pedida depois, não bloqueia o uso.
-      tokenVerificacao: randomBytes(24).toString("hex"),
     },
   });
 

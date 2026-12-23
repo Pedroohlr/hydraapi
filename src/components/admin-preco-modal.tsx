@@ -17,7 +17,7 @@ import {
 } from "@heroui/react";
 import { Icon } from "@iconify/react";
 import { salvarRegraPreco, type Resultado } from "@/app/(admin)/admin/actions";
-import { formatarCentavos } from "@/lib/precos";
+import { formatarCentavos } from "@/lib/formato";
 
 /**
  * Edita a regra de preço de um serviço. O preview mostra o que o cliente vai

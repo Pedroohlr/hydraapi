@@ -1,3 +1,4 @@
+import "server-only";
 import type { Pedido, StatusPedido } from "@prisma/client";
 import { prisma } from "./prisma";
 import { SaldoInsuficiente, creditar, debitar } from "./carteira";

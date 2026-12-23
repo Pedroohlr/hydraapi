@@ -1,3 +1,4 @@
+import "server-only";
 import { API_BASE, obterApiKey } from "./config";
 import type { Servidor } from "./dominio";
 

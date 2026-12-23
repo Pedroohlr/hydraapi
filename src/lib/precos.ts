@@ -1,3 +1,4 @@
+import "server-only";
 import { prisma } from "./prisma";
 import type { PrecoServico } from "@prisma/client";
 
@@ -134,20 +135,6 @@ export async function tabelaDePrecos(servidor: number) {
   return { regras, markupPadraoPct, servidor };
 }
 
-export function formatarCentavos(centavos: number): string {
-  return (centavos / 100).toLocaleString("pt-BR", {
-    style: "currency",
-    currency: "BRL",
-  });
-}
-
-/** Centavos a partir de um texto digitado ("12,50", "12.50", "R$ 12,50"). */
-export function paraCentavos(texto: string): number | null {
-  const limpo = texto
-    .replace(/[^\d,.-]/g, "")
-    .replace(/\.(?=\d{3}\b)/g, "")
-    .replace(",", ".");
-  const numero = Number(limpo);
-  if (!Number.isFinite(numero)) return null;
-  return Math.round(numero * 100);
-}
+// Formatação mora em `formato.ts` (segura para client); reexportada aqui
+// para não quebrar imports antigos do lado do servidor.
+export { formatarCentavos, paraCentavos } from "./formato";

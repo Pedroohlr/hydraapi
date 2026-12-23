@@ -71,15 +71,28 @@ model Usuario {
   senhaHash         String
   nome              String
   papel             Papel     @default(CLIENTE)
-  /// Verificação de e-mail é pedida, não exigida: a conta compra sem isso.
+  /// Exigida antes da primeira recarga (antifraude). Tokens em `TokenUsuario`.
   emailVerificadoEm DateTime?
-  tokenVerificacao  String?   @unique
   /// Materializado — ver nota no topo do arquivo.
   saldoCentavos     Int       @default(0)
   /// Quando preenchido, a conta não compra nem recarrega.
   bloqueadoEm       DateTime?
   motivoBloqueio    String?
-  stripeCustomerId  String?   @unique
+  /// Sobe a cada troca de senha, "sair de todos os dispositivos", bloqueio e
+  /// troca de papel. Vai dentro do JWT: sessão com versão antiga é recusada.
+  sessaoVersao      Int       @default(0)
+  /// Dono da instalação: não pode ser rebaixado nem bloqueado por outro admin.
+  dono              Boolean   @default(false)
+
+  /// Origem do cadastro, para medir aquisição (UTM da primeira visita).
+  utmSource         String?
+  utmMedium         String?
+  utmCampaign       String?
+  referrer          String?
+  ipCadastro        String?
+  ultimoLoginEm     DateTime?
+  ultimoIp          String?
+
   criadoEm          DateTime  @default(now())
   atualizadoEm      DateTime  @updatedAt
 
@@ -89,8 +102,84 @@ model Usuario {
   contasNoFornecedor  UsuarioFornecedor[]
   chavesApi           ChaveApi[]
   tickets             Ticket[]
+  tokens              TokenUsuario[]
+  interesses          InteresseProduto[]
 
   @@index([criadoEm])
+  @@index([papel, criadoEm])
+}
+
+enum TipoToken {
+  VERIFICAR_EMAIL
+  RECUPERAR_SENHA
+}
+
+/// Token de uso único enviado por e-mail. Só o hash SHA-256 fica gravado.
+model TokenUsuario {
+  id        String    @id @default(cuid())
+  usuarioId String
+  usuario   Usuario   @relation(fields: [usuarioId], references: [id], onDelete: Cascade)
+  tipo      TipoToken
+  tokenHash String    @unique
+  expiraEm  DateTime
+  usadoEm   DateTime?
+  criadoEm  DateTime  @default(now())
+
+  @@index([usuarioId, tipo])
+}
+
+/// Lista de espera dos produtos "em breve".
+model InteresseProduto {
+  id        String   @id @default(cuid())
+  usuarioId String
+  usuario   Usuario  @relation(fields: [usuarioId], references: [id], onDelete: Cascade)
+  produto   String
+  criadoEm  DateTime @default(now())
+
+  @@unique([usuarioId, produto])
+  @@index([produto])
+}
+
+/// Trilha de auditoria de ações administrativas (papel, bloqueio, preço,
+/// config, ajuste de saldo, estorno manual). Nunca é editada nem apagada.
+model AuditoriaAdmin {
+  id        String   @id @default(cuid())
+  autorId   String
+  acao      String
+  alvoTipo  String
+  alvoId    String?
+  detalhes  Json     @default("{}")
+  criadoEm  DateTime @default(now())
+
+  @@index([criadoEm])
+  @@index([alvoTipo, alvoId])
+  @@index([autorId, criadoEm])
+}
+
+/// Idempotência da API pública: o mesmo `Idempotency-Key` devolve a mesma
+/// resposta em vez de comprar de novo.
+model IdempotenciaApi {
+  id          String   @id @default(cuid())
+  usuarioId   String
+  chave       String
+  rota        String
+  hashCorpo   String
+  /// Null enquanto a primeira requisição ainda está em andamento.
+  statusHttp  Int?
+  resposta    Json?
+  criadoEm    DateTime @default(now())
+
+  @@unique([usuarioId, chave])
+  @@index([criadoEm])
+}
+
+/// Contador de limite de requisições compartilhado entre instâncias.
+model LimiteTaxa {
+  chave    String   @id
+  contagem Int
+  expiraEm DateTime
+
+  @@index([expiraEm])
 }
 
 /// Chave de API que o CLIENTE usa pra integrar com a nossa API pública — não
@@ -121,7 +210,9 @@ model ChaveApi {
 model Lancamento {
   id                  String         @id @default(cuid())
   usuarioId           String
-  usuario             Usuario        @relation(fields: [usuarioId], references: [id], onDelete: Cascade)
+  /// Restrict: o ledger é registro financeiro e não some com o usuário.
+  /// Exclusão de conta (LGPD) é feita por anonimização.
+  usuario             Usuario        @relation(fields: [usuarioId], references: [id], onDelete: Restrict)
   tipo                TipoLancamento
   /// Positivo credita, negativo debita.
   centavos            Int
@@ -138,12 +229,14 @@ model Lancamento {
 
   @@index([usuarioId, criadoEm])
   @@index([tipo, criadoEm])
+  @@index([pedidoId])
+  @@index([pagamentoId])
 }
 
 model Pagamento {
   id        String  @id @default(cuid())
   usuarioId String
-  usuario   Usuario @relation(fields: [usuarioId], references: [id], onDelete: Cascade)
+  usuario   Usuario @relation(fields: [usuarioId], references: [id], onDelete: Restrict)
 
   stripeSessionId       String  @unique
   stripePaymentIntentId String? @unique
@@ -160,16 +253,27 @@ model Pagamento {
   criadoEm DateTime        @default(now())
   pagoEm   DateTime?
 
+  /// Forma de pagamento usada (card, pix, link...).
+  metodo              String?
+  /// Taxa cobrada pela Stripe, em centavos de BRL (balance_transaction.fee).
+  taxaCentavos        Int?
+  /// Soma reembolsada pela Stripe (reembolso parcial é possível).
+  reembolsadoCentavos Int       @default(0)
+  /// Disputa (chargeback) aberta nesse pagamento.
+  disputaEm           DateTime?
+  disputaStatus       String?
+
   lancamentos Lancamento[]
 
   @@index([usuarioId, criadoEm])
   @@index([status])
+  @@index([status, pagoEm])
 }
 
 model Pedido {
   id        String      @id @default(cuid())
   usuarioId String
-  usuario   Usuario     @relation(fields: [usuarioId], references: [id], onDelete: Cascade)
+  usuario   Usuario     @relation(fields: [usuarioId], references: [id], onDelete: Restrict)
   tipo      TipoProduto @default(NUMERO_VIRTUAL)
 
   /// Id da ativação no meusms. Fica nulo entre o débito e a confirmação do
@@ -205,7 +309,19 @@ model Pedido {
   detalhes Json @default("{}")
 
   /// Preenchido quando devolvemos o valor à carteira. Impede estorno dobrado.
-  estornadoEm DateTime?
+  estornadoEm   DateTime?
+  /// Por que estornou: fornecedor_falhou, sem_sms, cancelado, expirado,
+  /// nao_encontrado, preso_criando, manual.
+  motivoEstorno String?
+
+  /// Primeiro SMS recebido: mede o tempo de entrega por serviço/servidor.
+  smsRecebidoEm DateTime?
+  /// De onde veio a compra: "web" ou "api".
+  origem        String    @default("web")
+  /// Código interno do erro quando a compra falhou (ErroMeuSms.codigo).
+  erroCodigo    String?
+  /// Quantas vezes seguidas o fornecedor respondeu 404 para esse pedido.
+  falhasNaoEncontrado Int @default(0)
 
   expiraEm       DateTime?
   sincronizadoEm DateTime?
@@ -216,6 +332,9 @@ model Pedido {
 
   @@index([usuarioId, criadoEm])
   @@index([status, sincronizadoEm])
+  @@index([criadoEm])
+  @@index([tipo, status, criadoEm])
+  @@index([produto, servidor, criadoEm])
 }
 
 /// Conta persistente de um usuário num fornecedor de produto instantâneo

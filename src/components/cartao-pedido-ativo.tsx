@@ -16,7 +16,7 @@ import {
   iconeServico,
   nomeServico,
 } from "@/lib/dominio";
-import { formatarCentavos } from "@/lib/precos";
+import { formatarCentavos } from "@/lib/formato";
 
 /**
  * Card de número ativo na visão geral. Tem as mesmas ações da tela de

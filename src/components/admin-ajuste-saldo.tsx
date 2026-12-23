@@ -14,7 +14,7 @@ import {
 } from "@heroui/react";
 import { Icon } from "@iconify/react";
 import { ajustarSaldo, type Resultado } from "@/app/(admin)/admin/actions";
-import { formatarCentavos } from "@/lib/precos";
+import { formatarCentavos } from "@/lib/formato";
 
 /**
  * Ajuste manual de saldo. Exige motivo porque o lançamento fica no extrato do

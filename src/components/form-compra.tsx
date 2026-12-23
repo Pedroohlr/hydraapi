@@ -31,7 +31,7 @@ import {
   paisPorCodigo,
   type Servidor,
 } from "@/lib/dominio";
-import { formatarCentavos } from "@/lib/precos";
+import { formatarCentavos } from "@/lib/formato";
 
 /**
  * Compra na área do cliente: o preço exibido é o nosso preço de venda (já com

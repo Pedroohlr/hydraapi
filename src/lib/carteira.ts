@@ -1,3 +1,4 @@
+import "server-only";
 import type { Prisma, TipoLancamento } from "@prisma/client";
 import { prisma } from "./prisma";
 

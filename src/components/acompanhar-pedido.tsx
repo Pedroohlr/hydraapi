@@ -18,7 +18,7 @@ import {
   nomeServico,
   paisPorCodigo,
 } from "@/lib/dominio";
-import { formatarCentavos } from "@/lib/precos";
+import { formatarCentavos } from "@/lib/formato";
 
 /** A documentação do fornecedor recomenda consultar a cada 3–5 segundos. */
 const INTERVALO_POLL_MS = 4000;

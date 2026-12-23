@@ -375,11 +375,7 @@ export function formatarQuantidade(n: number): string {
   return n.toLocaleString("pt-BR");
 }
 
-export function formatarDataHora(iso: string): string {
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return "—";
-  return d.toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" });
-}
+export { formatarDataHora } from "./formato";
 
 /**
  * Rótulos dos status locais do SaaS (enum `StatusPedido` do Prisma). Os do

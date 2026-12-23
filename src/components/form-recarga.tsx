@@ -4,7 +4,7 @@ import { useActionState, useState } from "react";
 import { Alert, Button, Input, Label, TextField } from "@heroui/react";
 import { Icon } from "@iconify/react";
 import { recarregar, type ResultadoRecarga } from "@/app/(cliente)/app/actions";
-import { formatarCentavos } from "@/lib/precos";
+import { formatarCentavos } from "@/lib/formato";
 
 const ATALHOS = [2000, 5000, 10000, 20000];
 

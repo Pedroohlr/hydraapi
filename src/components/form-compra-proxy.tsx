@@ -4,7 +4,7 @@ import { useActionState, useState } from "react";
 import { Alert, Button, Input, Label, TextField } from "@heroui/react";
 import { Icon } from "@iconify/react";
 import { comprarProxy, type ResultadoCompraProxy } from "@/app/(cliente)/app/actions";
-import { formatarCentavos } from "@/lib/precos";
+import { formatarCentavos } from "@/lib/formato";
 
 const ATALHOS_GB = [1, 5, 10, 20];
 

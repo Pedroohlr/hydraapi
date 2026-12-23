@@ -1,3 +1,4 @@
+import "server-only";
 import { redirect } from "next/navigation";
 import { prisma } from "./prisma";
 import { getSessao } from "./auth";

@@ -1,3 +1,4 @@
+import "server-only";
 import type { Usuario } from "@prisma/client";
 import { autenticarApiKey } from "./chave-api";
 import { excedeuLimite } from "./limite-taxa";
@@ -21,7 +22,7 @@ export async function comApiPublica(
     );
   }
 
-  if (excedeuLimite(usuario.id, limite.max, limite.janelaMs)) {
+  if (await excedeuLimite(usuario.id, limite.max, limite.janelaMs)) {
     return Response.json(
       { ok: false, erro: "Limite de requisições excedido. Tente de novo em instantes." },
       { status: 429 },

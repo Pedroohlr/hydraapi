@@ -1,3 +1,4 @@
+import "server-only";
 /**
  * Cliente da API do Webshare (proxy.webshare.io/api/v2). Cada cliente nosso
  * vira um sub-usuário lá — ao contrário do meusms, aqui a credencial
