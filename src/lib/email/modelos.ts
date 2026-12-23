@@ -36,14 +36,14 @@ function modelo<D>(m: Modelo<D>): Modelo<D> {
 
 export function ola(nome: string | null | undefined) {
   const n = (nome ?? "").trim().split(/\s+/)[0];
-  return n ? `Olá, ${n}!` : "Olá!";
+  return n ? `Olá, ${n}.` : "Olá.";
 }
 
 const naoFoiVoce = (ctx: Ctx): Bloco[] => [
   {
     tipo: "aviso",
     tom: "perigo",
-    texto: "Não reconhece esta ação? Troque sua senha agora e fale com o suporte — sua conta pode estar em risco.",
+    texto: "Se não foi você, troque sua senha agora e fale com o suporte.",
   },
   { tipo: "botao", texto: "Proteger minha conta", url: ctx.url("/esqueci-senha") },
 ];
@@ -62,10 +62,10 @@ export const MODELOS = {
       titulo: "Confirme seu e-mail",
       saudacao: ola(d.nome),
       blocos: [
-        { tipo: "p", texto: `Que bom ter você no ${ctx.loja}! Para liberar recargas e compras, confirme que este e-mail é seu.` },
+        { tipo: "p", texto: `Para liberar recargas e compras no ${ctx.loja}, confirme que este e-mail é seu.` },
         { tipo: "botao", texto: "Confirmar meu e-mail", url: d.url },
         { tipo: "nota", texto: "O link vale por 48 horas e só pode ser usado uma vez." },
-        { tipo: "nota", texto: "Não criou uma conta? Ignore esta mensagem — nada será feito." },
+        { tipo: "nota", texto: "Se você não criou esta conta, ignore a mensagem." },
       ],
     }),
   }),
@@ -79,7 +79,7 @@ export const MODELOS = {
     montar: (d, ctx) => ({
       assunto: `Sua conta no ${ctx.loja} está pronta`,
       previa: "Veja como receber seu primeiro SMS em menos de um minuto.",
-      titulo: "Bem-vindo(a) ao " + ctx.loja,
+      titulo: "Sua conta está pronta",
       saudacao: ola(d.nome),
       blocos: [
         { tipo: "p", texto: "Seu e-mail foi confirmado e a conta está liberada. Receber um código de verificação leva três passos:" },
@@ -146,14 +146,14 @@ export const MODELOS = {
     exemplo: { nome: "Maria Souza", url: "https://hydrapi.store/redefinir-senha?token=exemplo" },
     montar: (d) => ({
       assunto: "Redefina sua senha",
-      previa: "Link para criar uma nova senha — válido por 1 hora.",
+      previa: "Link para criar uma nova senha, válido por 1 hora.",
       titulo: "Redefinir sua senha",
       saudacao: ola(d.nome),
       blocos: [
         { tipo: "p", texto: "Recebemos um pedido para redefinir a senha da sua conta. Clique no botão para escolher uma nova." },
         { tipo: "botao", texto: "Criar nova senha", url: d.url },
         { tipo: "nota", texto: "O link vale por 1 hora e só pode ser usado uma vez." },
-        { tipo: "nota", texto: "Não pediu? Ignore este e-mail — sua senha atual continua valendo." },
+        { tipo: "nota", texto: "Se você não pediu, ignore este e-mail. Sua senha atual continua valendo." },
       ],
     }),
   }),
@@ -325,8 +325,7 @@ export const MODELOS = {
       titulo: "Conta reativada",
       saudacao: ola(d.nome),
       blocos: [
-        { tipo: "aviso", tom: "sucesso", texto: "Tudo certo: sua conta voltou a funcionar normalmente." },
-        { tipo: "p", texto: "Compras e recargas estão liberadas de novo. Por segurança, entre novamente no painel." },
+                { tipo: "p", texto: "Compras e recargas estão liberadas de novo. Por segurança, entre novamente no painel." },
         { tipo: "botao", texto: "Entrar no painel", url: ctx.url("/entrar") },
       ],
     }),
@@ -456,7 +455,7 @@ export const MODELOS = {
     nome: "Estorno automático",
     grupo: "Pedidos",
     categoria: "transacional",
-    gatilho: "Pedido feito pelo painel expirou sem SMS, foi cancelado ou falhou — o valor voltou ao saldo.",
+    gatilho: "Pedido feito pelo painel expirou sem SMS ou falhou, e o valor voltou ao saldo.",
     exemplo: { nome: "Maria Souza", servico: "WhatsApp", numero: "+55 11 97000-5001", valor: "R$ 1,90", motivo: "O SMS não chegou dentro do prazo", saldo: "R$ 12,40" },
     montar: (d, ctx) => ({
       assunto: `Devolvemos ${d.valor} ao seu saldo`,
@@ -495,7 +494,7 @@ export const MODELOS = {
     nome: "Código recebido",
     grupo: "Pedidos",
     categoria: "transacional",
-    gatilho: "SMS chegou num pedido do painel — só se o cliente ligou a opção em Minha conta.",
+    gatilho: "SMS chegou num pedido do painel, se o cliente ligou a opção em Minha conta.",
     exemplo: { nome: "Maria Souza", servico: "WhatsApp", numero: "+55 11 97000-5001", codigo: "482913", pedidoId: "exemplo" },
     montar: (d, ctx) => ({
       assunto: `Seu código de ${d.servico}: ${d.codigo}`,
@@ -562,7 +561,7 @@ export const MODELOS = {
       titulo: "Chamado encerrado",
       saudacao: ola(d.nome),
       blocos: [
-        { tipo: "p", texto: `Encerramos o chamado “${d.assunto.slice(0, 140)}”. Esperamos ter resolvido!` },
+        { tipo: "p", texto: `Encerramos o chamado “${d.assunto.slice(0, 140)}”.` },
         { tipo: "p", texto: "Se ainda precisar de ajuda com esse assunto, você pode reabrir o chamado pelo painel." },
         { tipo: "botao", texto: "Ver chamado", url: ctx.url(`/app/suporte/${encodeURIComponent(d.ticketId)}`) },
       ],
@@ -579,10 +578,10 @@ export const MODELOS = {
     montar: (d, ctx) => ({
       assunto: `Você está na lista de espera de ${d.produto}`,
       previa: "Avisaremos por e-mail assim que lançar.",
-      titulo: "Você está na lista!",
+      titulo: "Você está na lista de espera",
       saudacao: ola(d.nome),
       blocos: [
-        { tipo: "p", texto: `Anotado: você será um dos primeiros a saber quando ${d.produto} chegar ao ${ctx.loja}. Mandaremos um único e-mail no lançamento.` },
+        { tipo: "p", texto: `Vamos te avisar quando ${d.produto} estiver disponível no ${ctx.loja}. É um único e-mail, no dia do lançamento.` },
         { tipo: "p", texto: "Enquanto isso, os números virtuais para SMS já estão disponíveis." },
         { tipo: "botao", texto: "Ver números disponíveis", url: ctx.url("/app/comprar/numeros") },
       ],
@@ -593,7 +592,7 @@ export const MODELOS = {
     nome: "Produto lançado",
     grupo: "Produtos",
     categoria: "transacional",
-    gatilho: "Admin muda um produto de “em breve” para ativo — vai para toda a lista de espera dele.",
+    gatilho: "Admin muda um produto de “em breve” para ativo. Vai para toda a lista de espera dele.",
     exemplo: { nome: "Maria Souza", produto: "Proxies", resumo: "Residencial, mobile, datacenter e IP fixo.", url: "https://hydrapi.store/app/comprar/proxies" },
     montar: (d, ctx) => ({
       assunto: `${d.produto} chegou ao ${ctx.loja}`,
@@ -601,7 +600,7 @@ export const MODELOS = {
       titulo: `${d.produto} já está disponível`,
       saudacao: ola(d.nome),
       blocos: [
-        { tipo: "p", texto: `Você pediu para ser avisado — e chegou a hora. ${d.produto} já pode ser comprado no painel, usando o mesmo saldo da sua carteira.` },
+        { tipo: "p", texto: `${d.produto} já pode ser comprado no painel, com o mesmo saldo da sua carteira.` },
         { tipo: "aviso", tom: "sucesso", texto: d.resumo },
         { tipo: "botao", texto: `Conhecer ${d.produto}`, url: d.url },
       ],
@@ -712,7 +711,7 @@ export const MODELOS = {
       saudacao: ola(d.nome),
       blocos: [
         { tipo: "destaque", rotulo: "Saldo disponível", valor: d.saldo },
-        { tipo: "p", texto: "Faz um tempo que você não aparece. Seu saldo continua aí — dá para receber vários códigos de verificação com ele." },
+        { tipo: "p", texto: "Seu saldo continua disponível e não expira. Use quando precisar de um número." },
         { tipo: "botao", texto: "Usar meu saldo", url: ctx.url("/app/comprar/numeros") },
       ],
     }),

@@ -76,7 +76,7 @@ async function main() {
       t(`${id} (${m.nome})`, okHtml, { assunto: p.assunto, trecho: p.texto.slice(0, 200) });
     }
     const mkt = await email.previaModelo("campanha");
-    t("marketing tem link de descadastro", mkt.html.includes("/descadastrar?u=") && mkt.texto.includes("Descadastrar:"));
+    t("marketing tem link de descadastro", mkt.html.includes("/descadastrar?u=") && mkt.texto.includes("Cancelar inscrição:"));
     const trans = await email.previaModelo("recibo_recarga");
     t("transacional sem descadastro, com termos/privacidade", !trans.html.includes("descadastrar") && trans.html.includes("/termos"));
     const xss = await email.entregar("ticket_aberto", "xss@exemplo.local", {
@@ -98,6 +98,10 @@ async function main() {
     t("from / reply_to / to", e1.corpo.from === "Hydra <nao-responda@hydrapi.store>" && e1.corpo.reply_to === "suporte@hydrapi.store" && (e1.corpo.to as string[])[0] === u.email);
     t("assunto com valor", String(e1.corpo.subject).includes("R$") && String(e1.corpo.subject).includes("50,00"), e1.corpo.subject);
     t("versão texto presente", String(e1.corpo.text).includes("Recarga confirmada"));
+    const anexos = e1.corpo.attachments as { filename: string; content: string; content_id: string }[] | undefined;
+    t("logo vai inline em base64 (cid:logo)", String(e1.corpo.html).includes('src="cid:logo"') && anexos?.[0]?.content_id === "logo" && (anexos?.[0]?.content.length ?? 0) > 1000);
+    t("prévia usa a logo em data URI", (await email.previaModelo("recibo_recarga")).html.includes("data:image/png;base64,"));
+    t("tema escuro", String(e1.corpo.html).includes('content="dark"'));
     t("tag do modelo", JSON.stringify(e1.corpo.tags) === JSON.stringify([{ name: "modelo", value: "recibo_recarga" }]));
     const reg = await prisma.envioEmail.findFirst({ where: { usuarioId: u.id }, orderBy: { criadoEm: "desc" } });
     t("histórico ENVIADO com id do provedor", reg?.status === "ENVIADO" && reg.provedor === "resend" && reg.provedorId?.startsWith("re_"), reg);
@@ -172,6 +176,8 @@ async function main() {
     enviados.length = 0;
     const lanc = await email.avisarLancamento(produto);
     t("lançamento usa endpoint de lote", lanc.enviados === 3 && enviados.length === 1 && enviados[0].url.endsWith("/emails/batch"), lanc);
+    const lote = enviados[0].corpo as Record<string, unknown>[];
+    t("lote sem anexo, logo por URL pública", !lote[0].attachments && String(lote[0].html).includes("https://hydrapi.store/email-logo.png"));
     const lanc2 = await email.avisarLancamento(produto);
     t("lançamento não repete quem já foi avisado", lanc2.enviados === 0);
 

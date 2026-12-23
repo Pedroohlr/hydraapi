@@ -8,6 +8,7 @@ import { emitirToken } from "../tokens-conta";
 import { formatarTelefone, nomeServico, PRODUTOS_LOJA, referencia, textoDevolucao } from "../dominio";
 import { emailContato, linhaEmpresa } from "../empresa";
 import { renderizar } from "./layout";
+import { LOGO_PNG_BASE64 } from "./logo";
 import { MODELOS, type DadosDe, type IdModelo } from "./modelos";
 import { entregarCru, entregarLoteCru, logarSemProvedor, provedorEmail, type Mensagem, type Resultado } from "./transporte";
 
@@ -69,7 +70,23 @@ export function conferirDescadastro(usuarioId: string | null | undefined, token:
 
 /* ------------------------------------------------------------------ montar */
 
-async function montar<K extends IdModelo>(modelo: K, dados: DadosDe<K>, usuarioId?: string | null) {
+/**
+ * Como a logo entra no HTML:
+ *  - "envio": anexo inline (base64 no corpo da mensagem) referenciado por
+ *    cid:logo — o único jeito de imagem embutida aparecer no Gmail;
+ *  - "lote": o endpoint de lote da Resend não aceita anexo, então URL pública;
+ *  - "previa": data URI (navegador).
+ */
+type ModoLogo = "envio" | "lote" | "previa";
+const ANEXO_LOGO = { nome: "logo.png", base64: LOGO_PNG_BASE64, contentId: "logo" };
+
+function srcLogo(modo: ModoLogo) {
+  if (modo === "envio") return "cid:logo";
+  if (modo === "lote") return urlApp("/email-logo.png");
+  return `data:image/png;base64,${LOGO_PNG_BASE64}`;
+}
+
+async function montar<K extends IdModelo>(modelo: K, dados: DadosDe<K>, usuarioId?: string | null, modo: ModoLogo = "envio") {
   const loja = await nomeLoja();
   const def = MODELOS[modelo] as unknown as { categoria: "transacional" | "seguranca" | "marketing" | "equipe"; montar: (d: unknown, c: unknown) => ReturnType<(typeof MODELOS)[K]["montar"]> };
   const email = def.montar(dados, { loja, url: urlApp });
@@ -79,6 +96,7 @@ async function montar<K extends IdModelo>(modelo: K, dados: DadosDe<K>, usuarioI
     urlApp,
     contato: emailContato(),
     categoria: def.categoria,
+    logoSrc: srcLogo(modo),
     descadastro,
     empresa: linhaEmpresa(),
   });
@@ -93,7 +111,7 @@ async function montar<K extends IdModelo>(modelo: K, dados: DadosDe<K>, usuarioI
 
 /** Prévia com os dados de exemplo (página /admin/emails). */
 export async function previaModelo(modelo: IdModelo) {
-  const m = await montar(modelo, MODELOS[modelo].exemplo as DadosDe<typeof modelo>, "exemplo");
+  const m = await montar(modelo, MODELOS[modelo].exemplo as DadosDe<typeof modelo>, "exemplo", "previa");
   return { assunto: m.assunto, html: m.html, texto: m.texto };
 }
 
@@ -145,6 +163,7 @@ export async function entregar<K extends IdModelo>(
         cabecalhos: Object.keys(m.cabecalhos).length ? m.cabecalhos : undefined,
         modelo,
         idempotencia: opcoes.idempotencia ? `${opcoes.idempotencia}:${destino}` : undefined,
+        anexos: [ANEXO_LOGO],
       };
       if (!provedorEmail()) {
         logarSemProvedor(msg);
@@ -177,7 +196,7 @@ export async function entregarEmLote<K extends IdModelo>(
   for (let i = 0; i < itens.length; i += 100) {
     const fatia = itens.slice(i, i + 100);
     try {
-      const montados = await Promise.all(fatia.map((it) => montar(modelo, it.dados, it.usuarioId)));
+      const montados = await Promise.all(fatia.map((it) => montar(modelo, it.dados, it.usuarioId, "lote")));
       const msgs: Mensagem[] = montados.map((m, k) => ({
         para: fatia[k].para,
         assunto: m.assunto,

@@ -26,6 +26,8 @@ export type Mensagem = {
   modelo?: string;
   /** Evita envio duplicado em reenvio (Resend guarda por 24 h). */
   idempotencia?: string;
+  /** Imagens inline (base64), referenciadas no HTML por cid:<contentId>. */
+  anexos?: { nome: string; base64: string; contentId: string }[];
 };
 
 export type Resultado = { ok: true; provedor: Provedor; id: string | null } | { ok: false; provedor: Provedor | null; erro: string };
@@ -69,6 +71,9 @@ function corpoResend(msg: Mensagem, de: string) {
     ...(responderPara() ? { reply_to: responderPara() } : {}),
     ...(msg.cabecalhos ? { headers: msg.cabecalhos } : {}),
     ...(msg.modelo ? { tags: [{ name: "modelo", value: msg.modelo.replace(/[^A-Za-z0-9_-]/g, "_") }] } : {}),
+    ...(msg.anexos?.length
+      ? { attachments: msg.anexos.map((a) => ({ filename: a.nome, content: a.base64, content_id: a.contentId })) }
+      : {}),
   };
 }
 
@@ -143,6 +148,7 @@ export async function entregarCru(msg: Mensagem, loja: string): Promise<Resultad
       text: msg.texto,
       html: msg.html,
       headers: msg.cabecalhos,
+      attachments: msg.anexos?.map((a) => ({ filename: a.nome, content: Buffer.from(a.base64, "base64"), cid: a.contentId })),
     });
     return { ok: true, provedor, id: info.messageId ?? null };
   } catch (erro) {
@@ -167,10 +173,14 @@ export async function entregarLoteCru(msgs: Mensagem[], loja: string): Promise<R
   for (let i = 0; i < msgs.length; i += 100) {
     const fatia = msgs.slice(i, i + 100);
     try {
-      // O lote não aceita tags; o resto do corpo é igual.
+      // O lote não aceita tags nem anexos; o resto do corpo é igual.
       const corpo = fatia.map((m) => {
-        const { tags: _tags, ...resto } = corpoResend(m, de) as ReturnType<typeof corpoResend> & { tags?: unknown };
+        const { tags: _tags, attachments: _anexos, ...resto } = corpoResend(m, de) as ReturnType<typeof corpoResend> & {
+          tags?: unknown;
+          attachments?: unknown;
+        };
         void _tags;
+        void _anexos;
         return resto;
       });
       const r = await chamarResend("/emails/batch", corpo);
