@@ -143,6 +143,18 @@ export function FormRecarga({
         Você será levado a uma página de pagamento segura (Pix ou cartão). O saldo cai
         automaticamente assim que o pagamento é confirmado.
       </p>
+
+      <p className="text-muted text-xs">
+        Ao recarregar você concorda com a{" "}
+        <NextLink href="/reembolso" target="_blank" rel="noopener" className="underline underline-offset-2 hover:text-foreground">
+          Política de Reembolso
+        </NextLink>{" "}
+        e os{" "}
+        <NextLink href="/termos" target="_blank" rel="noopener" className="underline underline-offset-2 hover:text-foreground">
+          Termos de Uso
+        </NextLink>
+        .
+      </p>
     </form>
   );
 }

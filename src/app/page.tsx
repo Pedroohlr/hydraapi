@@ -8,6 +8,7 @@ import { LogoServico } from "@/components/marketing/logo-servico";
 import { Faq, JsonLd, faqJsonLd } from "@/components/marketing/faq";
 import { PAGINAS_SERVICO, type PerguntaFaq } from "@/components/marketing/servicos";
 import { MARCA, contatoEmail, obterVitrine, urlAbsoluta } from "@/components/marketing/dados";
+import { urlApi } from "@/components/marketing/site";
 import { formatarCentavos } from "@/lib/formato";
 import { nomeServico } from "@/lib/dominio";
 
@@ -382,7 +383,7 @@ export default async function Landing() {
               </NextLink>
             </div>
             <pre className="rounded-2xl border border-border bg-surface p-5 text-xs sm:text-sm overflow-x-auto mono leading-relaxed">
-              <code>{`curl -X POST ${urlAbsoluta("/api/v1/numeros")} \\
+              <code>{`curl -X POST ${urlApi()}/numeros \\
   -H "X-Api-Key: SUA_CHAVE" \\
   -H "Content-Type: application/json" \\
   -d '{"produto": "whatsapp", "servidor": 1}'`}</code>

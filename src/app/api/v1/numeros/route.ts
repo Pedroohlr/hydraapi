@@ -29,6 +29,7 @@ import {
 } from "@/lib/idempotencia";
 import { comprarNumero } from "@/lib/pedidos";
 import { produtoAtivo } from "@/lib/produtos";
+import { urlApi } from "@/components/marketing/site";
 import { PAISES, ehServidor } from "@/lib/dominio";
 
 const CODIGOS_PAIS = new Set(PAISES.map((p) => p.codigo));
@@ -163,7 +164,7 @@ async function executarCompra(usuarioId: string, dados: Compra): Promise<Respons
   const pedido = resultado.pedido;
   return respostaOk(serializarNumero(pedido), {
     status: 201,
-    headers: { Location: `/api/v1/numeros/${pedido.id}` },
+    headers: { Location: `${urlApi()}/numeros/${pedido.id}` },
   });
 }
 

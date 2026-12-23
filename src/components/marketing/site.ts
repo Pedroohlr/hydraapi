@@ -1,4 +1,5 @@
 import "server-only";
+import { emailContato } from "@/lib/empresa";
 
 /** Nome público da marca nas páginas de marketing. */
 export const MARCA = "Hydra";
@@ -24,8 +25,25 @@ export function urlAbsoluta(caminho: string): string {
   return new URL(caminho, urlBase()).toString();
 }
 
-/** E-mail de contato público (opcional). */
-export function contatoEmail(): string | null {
-  const email = process.env.CONTATO_EMAIL?.trim();
-  return email && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ? email : null;
+/**
+ * Base pública da API REST, sem barra no fim. Com API_URL (ex.:
+ * https://api.hydrapi.store/v1) usa o subdomínio dedicado — o next.config
+ * reescreve `api.<domínio>/v1/...` para `/api/v1/...`. Sem ela, cai no próprio site.
+ */
+export function urlApi(): string {
+  const bruto = process.env.API_URL?.trim();
+  if (bruto) {
+    try {
+      const url = new URL(bruto);
+      if (url.protocol === "http:" || url.protocol === "https:") return url.toString().replace(/\/+$/, "");
+    } catch {
+      // API_URL malformada: usa o fallback.
+    }
+  }
+  return `${urlBase().origin}/api/v1`;
+}
+
+/** E-mail de contato público (CONTATO_EMAIL, com fallback no de suporte). */
+export function contatoEmail(): string {
+  return emailContato();
 }

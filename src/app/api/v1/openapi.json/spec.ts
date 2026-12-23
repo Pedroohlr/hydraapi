@@ -106,7 +106,7 @@ const paramId = {
   schema: { type: "string" },
 };
 
-export function gerarOpenApi(baseUrl: string) {
+export function gerarOpenApi(baseUrl: string, apiUrl: string) {
   const codigosPais = PAISES.map((p) => p.codigo);
 
   return {
@@ -119,7 +119,7 @@ export function gerarOpenApi(baseUrl: string) {
         "Valores sempre em centavos de real (`moeda: \"BRL\"`), datas em ISO 8601 (UTC). " +
         `Documentação completa: ${baseUrl}/docs`,
     },
-    servers: [{ url: `${baseUrl}/api/v1` }],
+    servers: [{ url: apiUrl }],
     security: [{ ApiKey: [] }],
     tags: [
       { name: "Carteira" },

@@ -4,7 +4,7 @@ import { connection } from "next/server";
 import type { Lancamento, Pedido } from "@prisma/client";
 import { Chip } from "@heroui/react";
 import { IconesPainel } from "@/components/icones-painel";
-import { MARCA, urlBase } from "@/components/marketing/site";
+import { MARCA, urlApi } from "@/components/marketing/site";
 import { ERROS_API, type CodigoErroApi } from "@/lib/erros-api";
 import {
   ACOES_NUMERO,
@@ -322,7 +322,7 @@ function Endpoint({
           <Chip size="sm" variant="soft" color={metodo === "POST" ? "success" : "accent"}>
             {metodo}
           </Chip>
-          <code className="mono text-sm break-all">/api/v1{caminho}</code>
+          <code className="mono text-sm break-all">{new URL(urlApi()).pathname}{caminho}</code>
           <span className="text-xs text-muted">
             · {limite.max} req/{Math.round(limite.janelaMs / 1000)} s
           </span>
@@ -338,8 +338,7 @@ function Endpoint({
 export default async function DocsPage() {
   // A URL pública vem do ambiente de execução (APP_URL), não do build.
   await connection();
-  const origem = urlBase().origin;
-  const base = `${origem}/api/v1`;
+  const base = urlApi();
 
   const s1 = INFO_SERVIDOR[1];
   const exemploCatalogo = ok({
@@ -442,7 +441,7 @@ export default async function DocsPage() {
           </NextLink>
           <nav className="flex items-center gap-2" aria-label="Atalhos">
             <a
-              href="/api/v1/openapi.json"
+              href={`${base}/openapi.json`}
               className="hidden sm:inline-flex button button--ghost button--sm"
               target="_blank"
               rel="noreferrer"
@@ -490,7 +489,7 @@ export default async function DocsPage() {
               </div>
               <p className="text-sm text-muted">
                 Prefere importar no Postman, Insomnia ou gerar um cliente? Use a especificação{" "}
-                <a className="underline" href="/api/v1/openapi.json" target="_blank" rel="noreferrer">
+                <a className="underline" href={`${base}/openapi.json`} target="_blank" rel="noreferrer">
                   OpenAPI 3.1
                 </a>
                 .

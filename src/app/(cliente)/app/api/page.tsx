@@ -8,7 +8,7 @@ import { BotaoCopiar } from "@/components/copiar";
 import { exigirUsuario } from "@/lib/guarda";
 import { MAX_CHAVES_ATIVAS, listarChavesApi } from "@/lib/chave-api";
 import { formatarDataHora } from "@/lib/formato";
-import { urlBase } from "@/components/marketing/site";
+import { urlApi } from "@/components/marketing/site";
 
 export const metadata: Metadata = {
   title: "Minha API",
@@ -21,7 +21,7 @@ export default async function MinhaApiPage() {
   const chaves = await listarChavesApi(usuario.id);
   const ativas = chaves.filter((c) => !c.revogadaEm);
   const revogadas = chaves.filter((c) => c.revogadaEm);
-  const base = `${urlBase().origin}/api/v1`;
+  const base = urlApi();
   const exemplo = `curl ${base}/saldo \\\n  -H "X-Api-Key: SUA_CHAVE"`;
 
   return (
@@ -97,7 +97,7 @@ export default async function MinhaApiPage() {
             documentação
           </NextLink>{" "}
           ou importe a{" "}
-          <a href="/api/v1/openapi.json" className="underline" target="_blank" rel="noreferrer">
+          <a href={`${base}/openapi.json`} className="underline" target="_blank" rel="noreferrer">
             especificação OpenAPI
           </a>
           .

@@ -36,6 +36,9 @@ COPY . .
 # até 5 minutos depois do deploy.
 ARG APP_URL
 ENV APP_URL=${APP_URL}
+# Base pública da API (ex.: https://api.hydrapi.store/v1). Opcional.
+ARG API_URL=""
+ENV API_URL=${API_URL}
 # Variáveis NEXT_PUBLIC_* são embutidas no bundle no build (não em runtime).
 ARG NEXT_PUBLIC_TURNSTILE_SITE_KEY=""
 ENV NEXT_PUBLIC_TURNSTILE_SITE_KEY=${NEXT_PUBLIC_TURNSTILE_SITE_KEY}

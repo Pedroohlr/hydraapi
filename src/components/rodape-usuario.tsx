@@ -5,6 +5,12 @@ import { Avatar, Button } from "@heroui/react";
 import { Icon } from "@iconify/react";
 import { sair } from "@/app/(publico)/actions";
 
+const LINKS_LEGAIS = [
+  { href: "/termos", rotulo: "Termos" },
+  { href: "/privacidade", rotulo: "Privacidade" },
+  { href: "/reembolso", rotulo: "Reembolso" },
+] as const;
+
 /** Bloco de identidade + saldo no pé da sidebar. */
 export function RodapeUsuario({
   nome,
@@ -52,6 +58,18 @@ export function RodapeUsuario({
           Sair
         </Button>
       </form>
+
+      <nav aria-label="Documentos legais" className="px-2 pt-1 text-[11px] text-muted">
+        <ul className="flex flex-wrap gap-x-3 gap-y-1">
+          {LINKS_LEGAIS.map((l) => (
+            <li key={l.href}>
+              <NextLink href={l.href} target="_blank" rel="noopener" className="hover:text-foreground">
+                {l.rotulo}
+              </NextLink>
+            </li>
+          ))}
+        </ul>
+      </nav>
     </div>
   );
 }

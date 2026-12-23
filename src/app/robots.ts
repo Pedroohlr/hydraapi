@@ -9,7 +9,7 @@ export default function robots(): MetadataRoute.Robots {
     rules: [
       {
         userAgent: "*",
-        allow: ["/", "/docs", "/numero-virtual", "/entrar", "/cadastrar", "/llms.txt"],
+        allow: ["/", "/docs", "/numero-virtual", "/entrar", "/cadastrar", "/termos", "/privacidade", "/reembolso", "/llms.txt"],
         disallow: [
           // "/app$" + "/app/" em vez de "/app" para não bloquear /apple-icon.
           "/app$",

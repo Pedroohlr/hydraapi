@@ -166,7 +166,7 @@ async function main() {
     const criado = c1.s === 201 ? c1 : c2;
     t(
       "201 com Location e campos",
-      criado.b.data.id && criado.h.get("location") === `/api/v1/numeros/${criado.b.data.id}` && criado.b.data.origem === "api" && criado.b.data.valor_centavos === 200 && criado.b.data.moeda === "BRL",
+      criado.b.data.id && (criado.h.get("location") ?? "").endsWith(`/api/v1/numeros/${criado.b.data.id}`) && criado.b.data.origem === "api" && criado.b.data.valor_centavos === 200 && criado.b.data.moeda === "BRL",
       criado.b,
     );
     console.log(JSON.stringify(criado.b, null, 1).slice(0, 1500));
@@ -223,7 +223,7 @@ async function main() {
     r = await rd(await numR.GET(req(A.chave, "GET", "/numeros")));
     t("bloqueado -> leitura ok", r.s === 200, r);
 
-    r = await rd(await oaR.GET(new Request("http://local/api/v1/openapi.json")));
+    r = await rd(await oaR.GET());
     t("openapi 3.1", r.s === 200 && r.b.openapi === "3.1.0" && Object.keys(r.b.paths).length === 6, Object.keys(r.b.paths ?? {}));
     r = await rd(await caR.GET(new Request("http://local/api/v1/nada")));
     t("rota inexistente -> 404 envelope", r.s === 404 && r.b.erro.request_id, r);

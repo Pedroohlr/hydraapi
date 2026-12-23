@@ -65,6 +65,30 @@ const nextConfig: NextConfig = {
       },
     },
   },
+  /**
+   * Subdomínio da API (api.hydrapi.store): `/v1/...` vira `/api/v1/...`.
+   * Qualquer outro caminho nesse host (exceto /api/*) cai no 404 em JSON da
+   * API — o site não aparece duplicado no subdomínio. A raiz leva à documentação.
+   */
+  async rewrites() {
+    const hostApi = [{ type: "host" as const, value: "api\\..+" }];
+    return {
+      beforeFiles: [
+        { source: "/v1", has: hostApi, destination: "/api/v1/openapi.json" },
+        { source: "/v1/:caminho*", has: hostApi, destination: "/api/v1/:caminho*" },
+        { source: "/:caminho((?!api/|api$|v1/|v1$).+)", has: hostApi, destination: "/api/v1/:caminho" },
+      ],
+      afterFiles: [],
+      fallback: [],
+    };
+  },
+  async redirects() {
+    const site = (process.env.APP_URL || "").replace(/\/+$/, "");
+    if (!site) return [];
+    return [
+      { source: "/", has: [{ type: "host", value: "api\\..+" }], destination: `${site}/docs`, permanent: false },
+    ];
+  },
   async headers() {
     return [
       { source: "/:path*", headers: cabecalhosSeguranca },

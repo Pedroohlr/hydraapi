@@ -20,6 +20,12 @@ Pontos importantes:
 - [Especificação OpenAPI](/api/v1/openapi.json): contrato da API em OpenAPI 3.1
 - [Criar conta](/cadastrar)
 
+## Documentos legais
+
+- [Termos de Uso](/termos): regras de uso, carteira pré-paga, usos proibidos e responsabilidades
+- [Política de Privacidade](/privacidade): dados coletados, cookies, operadores e direitos na LGPD
+- [Política de Reembolso e Cancelamento](/reembolso): reembolso automático ao saldo, direito de arrependimento sobre recargas e contestações
+
 ## Guias por serviço
 
 - [WhatsApp](/numero-virtual/whatsapp)
