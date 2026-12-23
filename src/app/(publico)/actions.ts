@@ -1,6 +1,7 @@
 "use server";
 
 import { redirect } from "next/navigation";
+import { headers } from "next/headers";
 import { after } from "next/server";
 import { Prisma } from "@prisma/client";
 import { z } from "zod";
@@ -14,9 +15,15 @@ import {
   verificarSenha,
 } from "@/lib/auth";
 import { consumirLimite } from "@/lib/limite-taxa";
-import { enviarRecuperacaoSenha, enviarSenhaAlterada, enviarVerificacaoEmail } from "@/lib/email";
+import {
+  enviarNovoAcesso,
+  enviarRecuperacaoSenha,
+  enviarSenhaAlterada,
+  enviarVerificacaoEmail,
+} from "@/lib/email";
 import { consumirToken, invalidarTokens } from "@/lib/tokens-conta";
 import { log } from "@/lib/log";
+import { ATUALIZACAO_LEGAL } from "@/lib/empresa";
 import {
   destinoSeguro,
   esquemaEmail,
@@ -54,6 +61,12 @@ export async function cadastrar(
   });
   if (!parse.success) return { erro: parse.error.issues[0]!.message, email: emailDigitado };
   const { nome, email, senha } = parse.data;
+  if (formData.get("aceiteTermos") !== "on") {
+    return {
+      erro: "Para criar a conta, aceite os Termos de Uso e a Política de Privacidade.",
+      email: emailDigitado,
+    };
+  }
 
   const ip = await ipCliente();
   const limite = await consumirLimite(`cadastro:ip:${ip}`, 5, 60 * MIN);
@@ -87,6 +100,8 @@ export async function cadastrar(
         ipCadastro: ip,
         ultimoLoginEm: new Date(),
         ultimoIp: ip,
+        // Opt-in de marketing (LGPD): só com a caixa marcada, com a data.
+        ...(formData.get("aceiteNovidades") === "on" ? { emailMarketing: true, emailMarketingEm: new Date() } : {}),
       },
     });
   } catch (erro) {
@@ -96,7 +111,12 @@ export async function cadastrar(
     throw erro;
   }
 
-  log.info("conta.cadastro", { usuarioId: usuario.id, utmSource: origem.utmSource });
+  // Registro do aceite (versão vigente dos documentos legais) no log.
+  log.info("conta.cadastro", {
+    usuarioId: usuario.id,
+    utmSource: origem.utmSource,
+    aceiteTermos: ATUALIZACAO_LEGAL.iso,
+  });
   const destinatario = { id: usuario.id, email: usuario.email, nome: usuario.nome };
   after(() => enviarVerificacaoEmail(destinatario));
 
@@ -161,6 +181,13 @@ export async function entrar(
       ...(hashPrecisaAtualizar(usuario.senhaHash) ? { senhaHash: await hashSenha(senha) } : {}),
     },
   });
+
+  // Entrada de um IP diferente do último: avisa o titular (sem bloquear).
+  if (usuario.ultimoIp && usuario.ultimoIp !== ip && ip !== "desconhecido" && !usuario.email.endsWith(".invalid")) {
+    const userAgent = (await headers()).get("user-agent");
+    const aviso = { usuarioId: usuario.id, ip, userAgent };
+    after(() => enviarNovoAcesso(aviso));
+  }
 
   await criarSessao(usuario);
   redirect(destinoSeguro(voltar, usuario.papel === "ADMIN" ? "/admin" : "/app"));
@@ -261,7 +288,7 @@ export async function redefinirSenha(
   await invalidarTokens(usuario.id, "RECUPERAR_SENHA");
   log.info("conta.senha_redefinida", { usuarioId: usuario.id });
 
-  const destinatario = { email: usuario.email, nome: usuario.nome };
+  const destinatario = { id: usuario.id, email: usuario.email, nome: usuario.nome };
   after(() => enviarSenhaAlterada(destinatario));
 
   redirect("/entrar?senha=redefinida");

@@ -18,6 +18,9 @@ export type NivelAlerta = "info" | "aviso" | "critico";
 
 const ultimoEnvio = new Map<string, number>();
 const JANELA_MS = 15 * 60 * 1000;
+/** E-mail é mais invasivo que o chat: o mesmo alerta, no máximo a cada 6 h. */
+const ultimoEmail = new Map<string, number>();
+const JANELA_EMAIL_MS = 6 * 60 * 60 * 1000;
 
 const EMOJI: Record<NivelAlerta, string> = { info: "ℹ️", aviso: "⚠️", critico: "🚨" };
 
@@ -25,7 +28,7 @@ export async function alertar(
   nivel: NivelAlerta,
   titulo: string,
   detalhes?: Record<string, unknown>,
-  opcoes?: { chave?: string; forcar?: boolean },
+  opcoes?: { chave?: string; forcar?: boolean; semEmail?: boolean },
 ): Promise<void> {
   const chave = opcoes?.chave ?? `${nivel}:${titulo}`;
   const agora = Date.now();
@@ -65,6 +68,15 @@ export async function alertar(
         signal: AbortSignal.timeout(5000),
       }),
     );
+  }
+
+  // Críticos também vão por e-mail para a equipe (EMAIL_ALERTAS ou
+  // EMAIL_SUPORTE_ADMIN). Import dinâmico: email → precos → … não pode
+  // criar ciclo com quem importa alertas.
+  const ultimoMail = ultimoEmail.get(chave);
+  if (nivel === "critico" && !opcoes?.semEmail && (opcoes?.forcar || !ultimoMail || agora - ultimoMail >= JANELA_EMAIL_MS)) {
+    ultimoEmail.set(chave, agora);
+    envios.push(import("./email").then((m) => m.enviarAlertaAdmin(nivel, titulo, detalhes)));
   }
 
   const resultados = await Promise.allSettled(envios);

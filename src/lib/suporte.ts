@@ -1,6 +1,6 @@
 import "server-only";
 import { prisma } from "./prisma";
-import { enviarAvisoTicketAdmin } from "./email";
+import { enviarAvisoTicketAdmin, enviarTicketAberto } from "./email";
 
 /**
  * Ticket de suporte. Fechar é só um sinal de "resolvido" — não trava a
@@ -16,9 +16,11 @@ export async function criarTicket(usuarioId: string, assunto: string, mensagem: 
       assunto: assunto.trim(),
       mensagens: { create: { texto: mensagem.trim(), deAdmin: false } },
     },
+    include: { usuario: { select: { email: true } } },
   });
-  // Aviso por e-mail à equipe; nunca derruba a criação (a função não lança).
-  void enviarAvisoTicketAdmin({ ticketId: ticket.id, assunto: ticket.assunto });
+  // Confirmação ao cliente e aviso à equipe; nunca derrubam a criação.
+  void enviarTicketAberto({ usuarioId, ticketId: ticket.id, assunto: ticket.assunto });
+  void enviarAvisoTicketAdmin({ ticketId: ticket.id, assunto: ticket.assunto, clienteEmail: ticket.usuario.email });
   return ticket;
 }
 
@@ -40,9 +42,11 @@ export async function responderTicket(ticketId: string, texto: string, deAdmin: 
   if (!deAdmin) {
     const ticket = await prisma.ticket.findUnique({
       where: { id: ticketId },
-      select: { assunto: true },
+      select: { assunto: true, usuario: { select: { email: true } } },
     });
-    if (ticket) void enviarAvisoTicketAdmin({ ticketId, assunto: ticket.assunto });
+    if (ticket) {
+      void enviarAvisoTicketAdmin({ ticketId, assunto: ticket.assunto, clienteEmail: ticket.usuario.email });
+    }
   }
 }
 

@@ -19,7 +19,14 @@ import {
 } from "@/lib/auth";
 import { consumirLimite } from "@/lib/limite-taxa";
 import { registrarAuditoria } from "@/lib/auditoria";
-import { enviarSenhaAlterada, enviarVerificacaoEmail } from "@/lib/email";
+import {
+  enviarContaExcluida,
+  enviarSenhaAlterada,
+  enviarSessoesEncerradas,
+  enviarTrocaEmail,
+  enviarVerificacaoEmail,
+} from "@/lib/email";
+import { paraCentavos } from "@/lib/formato";
 import { invalidarTokens } from "@/lib/tokens-conta";
 import { log } from "@/lib/log";
 
@@ -103,7 +110,7 @@ export async function trocarSenha(_a: ResultadoConta, formData: FormData): Promi
   await criarSessao(atualizado, { ini: sessao?.ini });
 
   log.info("conta.senha_trocada", { usuarioId: usuario.id });
-  const destinatario = { email: atualizado.email, nome: atualizado.nome };
+  const destinatario = { id: atualizado.id, email: atualizado.email, nome: atualizado.nome };
   after(() => enviarSenhaAlterada(destinatario));
   return { ok: true, mensagem: "Senha alterada. Os outros dispositivos foram desconectados." };
 }
@@ -119,6 +126,7 @@ export async function sairDosOutrosDispositivos(): Promise<ResultadoConta> {
   const sessao = await getSessao();
   await criarSessao(atualizado, { ini: sessao?.ini });
   log.info("conta.sair_de_todos", { usuarioId: usuario.id });
+  after(() => enviarSessoesEncerradas(usuario.id));
   return { ok: true, mensagem: "Pronto. Todas as outras sessões foram encerradas." };
 }
 
@@ -170,6 +178,9 @@ export async function excluirConta(_a: ResultadoConta, formData: FormData): Prom
         ipCadastro: null,
         ultimoIp: null,
         referrer: null,
+        emailMarketing: false,
+        alertaSaldoCentavos: null,
+        emailCodigoSms: false,
       },
     });
     await tx.chaveApi.updateMany({
@@ -190,6 +201,81 @@ export async function excluirConta(_a: ResultadoConta, formData: FormData): Prom
   });
 
   log.info("conta.excluida", { usuarioId: usuario.id, saldoCentavos: usuario.saldoCentavos });
+  const ex = { id: usuario.id, email: usuario.email, nome: usuario.nome };
+  after(() => enviarContaExcluida(ex));
   await encerrarSessao();
   redirect("/entrar?conta=excluida");
+}
+
+// ---------------------------------------------------------------------------
+
+const esquemaEmail = z.string().trim().toLowerCase().email("Digite um e-mail válido.").max(254);
+
+/**
+ * Troca de e-mail em duas etapas: pede a senha, manda um link para o endereço
+ * NOVO e só troca quando ele for confirmado (/confirmar-email). Até lá o
+ * e-mail antigo continua valendo.
+ */
+export async function solicitarTrocaEmail(_a: ResultadoConta, formData: FormData): Promise<ResultadoConta> {
+  const usuario = await exigirUsuario();
+  const parse = esquemaEmail.safeParse(formData.get("novoEmail"));
+  if (!parse.success) return { ok: false, erro: parse.error.issues[0]!.message };
+  const novoEmail = parse.data;
+  if (novoEmail === usuario.email.toLowerCase()) {
+    return { ok: false, erro: "Esse já é o e-mail da sua conta." };
+  }
+
+  const limite = await consumirLimite(`trocar-email:usuario:${usuario.id}`, 3, 60 * MIN);
+  if (limite.excedeu) {
+    return { ok: false, erro: `Muitas tentativas. Tente de novo em ${esperar(limite.retryAfter)}.` };
+  }
+  if (!(await verificarSenha(String(formData.get("senha") ?? ""), usuario.senhaHash))) {
+    return { ok: false, erro: "Senha incorreta." };
+  }
+  const emUso = await prisma.usuario.findUnique({ where: { email: novoEmail }, select: { id: true } });
+  if (emUso) {
+    return { ok: false, erro: "Esse e-mail já está em uso por outra conta." };
+  }
+
+  const enviado = await enviarTrocaEmail({ id: usuario.id, email: usuario.email, nome: usuario.nome }, novoEmail);
+  if (!enviado && process.env.NODE_ENV === "production") {
+    return { ok: false, erro: "Não conseguimos enviar o e-mail agora. Tente de novo em alguns minutos." };
+  }
+  log.info("conta.troca_email_pedida", { usuarioId: usuario.id });
+  return {
+    ok: true,
+    mensagem: `Enviamos um link de confirmação para ${novoEmail}. A troca só vale depois que você clicar nele (até 24 horas).`,
+  };
+}
+
+// ---------------------------------------------------------------------------
+
+/** Preferências de e-mail (Minha conta → Notificações). */
+export async function salvarNotificacoes(_a: ResultadoConta, formData: FormData): Promise<ResultadoConta> {
+  const usuario = await exigirUsuario();
+  const marketing = formData.get("emailMarketing") === "on";
+  const codigo = formData.get("emailCodigoSms") === "on";
+  const alertaLigado = formData.get("alertaSaldoLigado") === "on";
+  let alerta: number | null = null;
+  if (alertaLigado) {
+    alerta = paraCentavos(String(formData.get("alertaSaldo") ?? ""));
+    if (alerta === null || alerta < 100 || alerta > 100_000) {
+      return { ok: false, erro: "Escolha um valor de aviso entre R$ 1,00 e R$ 1.000,00." };
+    }
+  }
+  await prisma.usuario.update({
+    where: { id: usuario.id },
+    data: {
+      emailCodigoSms: codigo,
+      alertaSaldoCentavos: alerta,
+      ...(marketing !== usuario.emailMarketing
+        ? { emailMarketing: marketing, emailMarketingEm: new Date() }
+        : {}),
+      // Mudou o limite: o próximo cruzamento já pode avisar.
+      ...(alerta !== usuario.alertaSaldoCentavos ? { avisoSaldoBaixoEm: null } : {}),
+    },
+  });
+  log.info("conta.notificacoes", { usuarioId: usuario.id, marketing, codigo, alerta });
+  revalidatePath("/app/conta");
+  return { ok: true, mensagem: "Preferências salvas." };
 }

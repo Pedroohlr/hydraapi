@@ -26,6 +26,7 @@ export default async function LayoutAdmin({ children }: { children: React.ReactN
       rotulo: aguardando > 0 ? `Suporte (${aguardando > 99 ? "99+" : aguardando})` : "Suporte",
       icone: "lucide:life-buoy",
     },
+    { href: "/admin/emails", rotulo: "E-mails", icone: "lucide:mail" },
     { href: "/admin/auditoria", rotulo: "Auditoria", icone: "lucide:scroll-text" },
     { href: "/admin/config", rotulo: "Configurações", icone: "lucide:settings" },
     { href: "/app", rotulo: "Ver como cliente", icone: "lucide:external-link" },

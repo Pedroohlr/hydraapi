@@ -1,6 +1,7 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { after } from "next/server";
 import { z } from "zod";
 import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
@@ -13,7 +14,14 @@ import { ehServidor, SERVIDORES } from "@/lib/dominio";
 import { listarServicos, mensagemDeErro } from "@/lib/meusms";
 import { estornarManual } from "@/lib/pedidos";
 import { fecharTicket, reabrirTicket, responderTicket } from "@/lib/suporte";
-import { enviarAvisoTicket, enviarContaSuspensa } from "@/lib/email";
+import {
+  avisarLancamento,
+  enviarAvisoTicket,
+  enviarContaReativada,
+  enviarContaSuspensa,
+  enviarCredito,
+  enviarTicketEncerrado,
+} from "@/lib/email";
 import { PRODUTOS_COM_BACKEND, chaveStatusProduto, type IdProduto } from "@/lib/produtos";
 import { log } from "@/lib/log";
 import { CHAVES_LIMITES, PADROES_LIMITES, TETO_AJUSTE_CENTAVOS } from "./constantes";
@@ -453,6 +461,14 @@ export async function alterarStatusProduto(
     );
   });
   revalidatePath("/", "layout");
+  // Saiu de "em breve": avisa a lista de espera (uma vez por pessoa).
+  if (status === "ativo" && antes?.valor !== "ativo") {
+    after(async () => {
+      const r = await avisarLancamento(id);
+      log.info("admin.lancamento_avisado", { produto: id, ...r });
+    });
+    return { ok: true, mensagem: "Produto ativado na loja. A lista de espera está sendo avisada por e-mail." };
+  }
   return { ok: true, mensagem: status === "ativo" ? "Produto ativado na loja." : "Produto marcado como em breve." };
 }
 
@@ -520,9 +536,16 @@ export async function ajustarSaldo(
     return falha("Não deu para ajustar o saldo. Nada foi alterado.");
   }
 
+  if (sentido === "creditar") after(() => enviarCredito({ usuarioId, centavos, motivo }));
+
   revalidatePath(`/admin/usuarios/${usuarioId}`);
   revalidatePath("/admin/usuarios");
-  return { ok: true, mensagem: `Saldo ${sentido === "debitar" ? "debitado" : "creditado"}: ${formatarCentavos(centavos)}.` };
+  return {
+    ok: true,
+    mensagem: `Saldo ${sentido === "debitar" ? "debitado" : "creditado"}: ${formatarCentavos(centavos)}.${
+      sentido === "creditar" ? " O cliente recebe um e-mail com o motivo." : ""
+    }`,
+  };
 }
 
 /** Carrega o alvo e aplica as proteções comuns de bloqueio/papel. */
@@ -566,7 +589,7 @@ export async function bloquearUsuario(
   revalidatePath("/admin/usuarios");
   return {
     ok: true,
-    mensagem: "Conta suspensa. O cliente é avisado por e-mail (quando o SMTP está configurado).",
+    mensagem: "Conta suspensa. O cliente é avisado por e-mail.",
   };
 }
 
@@ -593,9 +616,11 @@ export async function desbloquearUsuario(usuarioId: string): Promise<Resultado> 
     );
   });
 
+  after(() => enviarContaReativada(usuarioId));
+
   revalidatePath(`/admin/usuarios/${usuarioId}`);
   revalidatePath("/admin/usuarios");
-  return { ok: true, mensagem: "Conta reativada." };
+  return { ok: true, mensagem: "Conta reativada. O cliente é avisado por e-mail." };
 }
 
 export async function alternarPapel(usuarioId: string): Promise<Resultado> {
@@ -685,7 +710,7 @@ export async function responderTicketAdminAction(
     alvoId: ticketId,
     detalhes: { tamanho: parse.data.length },
   });
-  void enviarAvisoTicket({ usuarioId: ticket.usuarioId, ticketId, assunto: ticket.assunto });
+  void enviarAvisoTicket({ usuarioId: ticket.usuarioId, ticketId, assunto: ticket.assunto, trecho: parse.data });
 
   revalidatePath(`/admin/suporte/${ticketId}`);
   revalidatePath("/admin", "layout");
@@ -696,6 +721,7 @@ export async function fecharTicketAdminAction(ticketId: string): Promise<void> {
   const admin = await exigirAdmin();
   await fecharTicket(ticketId);
   await registrarAuditoria({ autorId: admin.id, acao: "ticket.fechar", alvoTipo: "ticket", alvoId: ticketId });
+  after(() => enviarTicketEncerrado(ticketId));
   revalidatePath(`/admin/suporte/${ticketId}`);
   revalidatePath("/admin", "layout");
 }

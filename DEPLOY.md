@@ -21,8 +21,8 @@ cron a cada minuto e webhook da Stripe.
 - Domínio com acesso ao DNS.
 - Conta Stripe com Pix/cartão habilitados e a chave secreta (`sk_live_...`).
 - Chave do fornecedor de SMS (`MEUSMS_API_KEY`) com saldo.
-- (Recomendado) Conta SMTP transacional: Resend, Postmark, Amazon SES,
-  Brevo etc.
+- Conta na [Resend](https://resend.com) com o domínio verificado (e-mails
+  transacionais).
 
 ## 2. Criar o projeto e o Postgres
 
@@ -51,6 +51,7 @@ cron a cada minuto e webhook da Stripe.
    | --- | --- |
    | `APP_URL` | `https://seu-dominio.com.br` |
    | `NEXT_PUBLIC_TURNSTILE_SITE_KEY` | site key do Turnstile (se usar) |
+   | `API_URL` | `https://api.seu-dominio.com.br/v1` (se usar o subdomínio da API) |
    | `APP_VERSION` | opcional, ex.: `1.0.0` (aparece em `/api/health`) |
 
    Por que build args: `APP_URL` entra no HTML pré-renderizado (canonical,
@@ -81,12 +82,13 @@ no log).
 | `STRIPE_SECRET_KEY` | ✅* | `sk_live_...`. Sem ela não há recarga |
 | `STRIPE_WEBHOOK_SECRET` | ✅* | `whsec_...` do endpoint (seção 7). Obrigatória se a Stripe estiver ligada |
 | `STRIPE_MODO` | | `teste` permite `sk_test_` em produção (homologação). Em produção real, deixe vazio |
-| `SMTP_HOST` | | Servidor SMTP. Sem ele, e-mails não saem (o link vai para o log) |
-| `SMTP_PORT` | | `587` (STARTTLS) ou `465` (TLS) |
-| `SMTP_USER` / `SMTP_PASS` | | Credenciais SMTP |
-| `SMTP_SECURE` | | `true` para TLS direto (465). Vazio = automático pela porta |
-| `EMAIL_REMETENTE` | | `Hydra <nao-responda@seu-dominio.com.br>` (configure SPF/DKIM do domínio no provedor) |
-| `EMAIL_SUPORTE_ADMIN` | | Recebe aviso de ticket novo |
+| `RESEND_API_KEY` | ✅** | Chave da Resend (`re_...`). Sem ela, nenhum e-mail sai (o link vai para o log). Ver seção 5.1 |
+| `EMAIL_REMETENTE` | | `Hydra <nao-responda@hydrapi.store>` — domínio verificado na Resend |
+| `EMAIL_SUPORTE_ADMIN` | | Recebe aviso de ticket novo (vários: separados por vírgula) |
+| `EMAIL_ALERTAS` | | Alertas críticos, disputas e resumo diário das 8h. Padrão: `EMAIL_SUPORTE_ADMIN` |
+| `SMTP_HOST` / `SMTP_PORT` / `SMTP_USER` / `SMTP_PASS` / `SMTP_SECURE` | | Alternativa à Resend (só se `RESEND_API_KEY` estiver vazia) |
+| `API_URL` | | `https://api.seu-dominio/v1` — subdomínio da API (**também como build arg**). Ver seção 5 |
+| `EMPRESA_RAZAO_SOCIAL` / `EMPRESA_DOCUMENTO` / `EMPRESA_ENDERECO` | | Identificação da empresa no rodapé, nos e-mails e nas páginas legais |
 | `CONTATO_EMAIL` | | E-mail público no rodapé do site |
 | `TURNSTILE_SECRET_KEY` | | Cloudflare Turnstile no cadastro/login (liga junto com a site key) |
 | `NEXT_PUBLIC_TURNSTILE_SITE_KEY` | | Site key do Turnstile — **também como build arg** |
@@ -97,6 +99,8 @@ no log).
 | `LOG_DEBUG` | | `1` liga logs debug |
 | `PULAR_MIGRATE` | | `1` sobe sem rodar migrations (emergência) |
 | `PULAR_VALIDACAO_ENV` | | `1` ignora a validação de env no boot (emergência) |
+
+\*\* Não derruba o boot, mas sem e-mail não há confirmação de cadastro nem recuperação de senha.
 
 Não defina `PORT`/`HOSTNAME`: a imagem já usa `3000` e `0.0.0.0`.
 `ADMIN_EMAIL`/`ADMIN_NOME`/`ADMIN_SENHA` **não** precisam ficar no app — são
@@ -118,6 +122,31 @@ node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
    e `IP_HEADER=cf-connecting-ip`.
 4. Confira que `APP_URL` (env **e** build arg) é exatamente esse domínio, com
    `https://`.
+5. **Subdomínio da API** (opcional): registro `CNAME api → seu-dominio`, adicione
+   `api.seu-dominio` no mesmo app (porta 3000, HTTPS) e defina
+   `API_URL=https://api.seu-dominio/v1` no env **e** no build arg. As rotas
+   ficam `https://api.seu-dominio/v1/saldo` etc.; a raiz do subdomínio leva à
+   documentação e o site não aparece duplicado nele. `/api/v1/...` no domínio
+   principal continua funcionando.
+
+### 5.1 E-mail (Resend)
+
+1. Crie a conta em [resend.com](https://resend.com) → **Domains → Add domain**
+   → `seu-dominio` (região São Paulo, se disponível).
+2. A Resend mostra 3–4 registros DNS (MX + TXT de SPF em `send.`, TXT de DKIM
+   `resend._domainkey`). Crie todos no Cloudflare **como "DNS only"** e clique
+   em **Verify**. Leva de minutos a algumas horas.
+3. Recomendado: um registro DMARC — TXT `_dmarc` com
+   `v=DMARC1; p=none; rua=mailto:voce@seu-dominio`.
+4. **API Keys → Create** (permissão *Sending access*) → `RESEND_API_KEY`.
+5. `EMAIL_REMETENTE=Hydra <nao-responda@seu-dominio>`.
+6. Depois do deploy, em **/admin/emails** clique em **Teste** em qualquer modelo
+   e confira a chegada (e a pasta de spam). Lá ficam a prévia dos 34 modelos,
+   o histórico de envios com erros e o envio de campanhas.
+
+Limites do plano grátis: 3.000 e-mails/mês e 100/dia; 2 requisições/s (o
+sistema já espera e tenta de novo em caso de 429). Envio em massa (lista de
+espera, campanhas) usa o endpoint de lote, 100 por chamada.
 
 ## 6. Criar o administrador
 
@@ -223,7 +252,7 @@ não recomendado) ou crontab de outra máquina com o mesmo `curl`.
       `app.boot` (nenhum `[env] Configuração inválida`).
 - [ ] Admin criado (seção 6) e consegue entrar em `/admin`.
 - [ ] `/admin/config`: todas as integrações verdes (fornecedor, Stripe,
-      webhook, SMTP).
+      webhook, e-mail).
 - [ ] Preços revisados em `/admin/precos` (markup padrão e regras dos
       serviços de destaque). A landing mostra a vitrine em até 5 min.
 - [ ] Cadastro de cliente de teste → e-mail de verificação chega (checar spam
@@ -265,7 +294,7 @@ builda a imagem Docker. Só faça deploy de commits com CI verde.
 | Landing mostra "Preços indisponíveis" | Fornecedor fora, `MEUSMS_API_KEY` inválida ou nenhuma regra ativa em `/admin/precos`. Após corrigir, a vitrine volta em até 5 min |
 | Links de e-mail/canonical apontam para localhost | `APP_URL` faltando no env ou no build arg. Ajuste os dois e faça novo deploy |
 | Turnstile não aparece | `NEXT_PUBLIC_TURNSTILE_SITE_KEY` não foi passada como **build arg** |
-| E-mails não chegam | Credenciais SMTP, porta/`SMTP_SECURE`, SPF/DKIM do domínio remetente. Erros aparecem no log como JSON |
+| E-mails não chegam | Veja o erro em /admin/emails (histórico). Causas comuns: domínio não verificado na Resend, `EMAIL_REMETENTE` com outro domínio, `RESEND_API_KEY` errada, limite diário do plano |
 | Rate limit pegando todo mundo junto | IP real não chega: atrás do Cloudflare use `IP_HEADER=cf-connecting-ip` |
 | Build falha por memória | Aumente a RAM/swap do servidor (o `next build` precisa de ~1,5 GB) |
 

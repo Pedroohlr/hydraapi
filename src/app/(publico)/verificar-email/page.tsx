@@ -1,8 +1,10 @@
 import type { Metadata } from "next";
 import NextLink from "next/link";
+import { after } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { consumirToken } from "@/lib/tokens-conta";
 import { log } from "@/lib/log";
+import { enviarBoasVindas } from "@/lib/email";
 import { AlertaForm, CartaoAuth } from "@/components/conta-ui";
 
 export const metadata: Metadata = {
@@ -23,11 +25,16 @@ export default async function VerificarEmailPage({
   const consumo = token ? await consumirToken("VERIFICAR_EMAIL", token) : null;
 
   if (consumo) {
-    await prisma.usuario.updateMany({
+    const { count } = await prisma.usuario.updateMany({
       where: { id: consumo.usuarioId, emailVerificadoEm: null },
       data: { emailVerificadoEm: new Date() },
     });
     log.info("conta.email_verificado", { usuarioId: consumo.usuarioId });
+    // Boas-vindas só na primeira confirmação (não em troca de e-mail).
+    if (count === 1) {
+      const id = consumo.usuarioId;
+      after(() => enviarBoasVindas(id));
+    }
   }
 
   return consumo ? (

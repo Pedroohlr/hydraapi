@@ -307,7 +307,8 @@ export async function desempenhoPor(
 }
 
 /** Totais de SMS do período (mesmas definições, sem agrupar). */
-export async function resumoSms(desde: Date) {
+export async function resumoSms(desde: Date, ate?: Date) {
+  const fim = ate ? Prisma.sql`AND "criadoEm" < ${ate}` : Prisma.empty;
   const [l] = await prisma.$queryRaw<Record<string, unknown>[]>`
     SELECT COUNT(*) FILTER (WHERE ${SQL_ENCERRADO})::int AS encerrados,
            COUNT(*) FILTER (WHERE ${SQL_ENCERRADO} AND "recebeuSms")::int AS sucesso,
@@ -316,7 +317,7 @@ export async function resumoSms(desde: Date) {
            (percentile_cont(0.5) WITHIN GROUP (ORDER BY ${SQL_TEMPO_MS})
               FILTER (WHERE "smsRecebidoEm" IS NOT NULL))::float8 AS tempo_mediana
       FROM "Pedido"
-     WHERE "tipo" = 'NUMERO_VIRTUAL' AND "criadoEm" >= ${desde}`;
+     WHERE "tipo" = 'NUMERO_VIRTUAL' AND "criadoEm" >= ${desde} ${fim}`;
   const encerrados = n(l?.encerrados);
   const sucesso = n(l?.sucesso);
   const falhas = n(l?.falhas);

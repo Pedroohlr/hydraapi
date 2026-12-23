@@ -7,7 +7,14 @@ import { inicioDoDia } from "./datas";
 import { formatarCentavos } from "./formato";
 import { alertar } from "./alertas";
 import { log } from "./log";
-import { enviarReciboRecarga } from "./email";
+import {
+  enviarCheckoutAbandonado,
+  enviarContaSuspensa,
+  enviarDisputaAdmin,
+  enviarPagamentoFalhou,
+  enviarReciboRecarga,
+  enviarReembolso,
+} from "./email";
 
 /**
  * Recarga de carteira via Stripe Checkout hospedado.
@@ -189,19 +196,34 @@ export async function processarEvento(evento: Stripe.Event): Promise<string> {
       break;
     case "checkout.session.async_payment_failed": {
       const sessao = evento.data.object;
-      await prisma.pagamento.updateMany({
+      const { count } = await prisma.pagamento.updateMany({
         where: { stripeSessionId: sessao.id, status: "PENDENTE" },
         data: { status: "FALHOU" },
       });
+      if (count === 1) {
+        const pag = await prisma.pagamento.findUnique({ where: { stripeSessionId: sessao.id } });
+        if (pag) {
+          void enviarPagamentoFalhou({
+            usuarioId: pag.usuarioId,
+            centavos: pag.centavos,
+            metodo: sessao.payment_method_types?.includes("pix") ? "pix" : (pag.metodo ?? sessao.payment_method_types?.[0]),
+            pagamentoId: pag.id,
+          });
+        }
+      }
       resultado = `pagamento assíncrono falhou: ${sessao.id}`;
       break;
     }
     case "checkout.session.expired": {
       const sessao = evento.data.object;
-      await prisma.pagamento.updateMany({
+      const { count } = await prisma.pagamento.updateMany({
         where: { stripeSessionId: sessao.id, status: "PENDENTE" },
         data: { status: "EXPIRADO" },
       });
+      if (count === 1) {
+        const pag = await prisma.pagamento.findUnique({ where: { stripeSessionId: sessao.id } });
+        if (pag) void enviarCheckoutAbandonado({ usuarioId: pag.usuarioId, centavos: pag.centavos, criadoEm: pag.criadoEm });
+      }
       resultado = `pagamento expirado: ${sessao.id}`;
       break;
     }
@@ -307,6 +329,7 @@ async function creditarRecarga(sessao: Stripe.Checkout.Session): Promise<string>
     usuarioId: pagamento.usuarioId,
     centavos: pagamento.centavos,
     metodo: metodo ?? undefined,
+    pagamentoId: pagamento.id,
   }).catch((erro) => log.warn("email.recibo_falhou", { erro }));
 
   return `creditado ${pagamento.centavos} centavos para ${pagamento.usuarioId}`;
@@ -397,6 +420,14 @@ async function registrarReembolso(cobranca: Stripe.Charge): Promise<string> {
 
   if (!resultado) return `reembolso processado em paralelo: ${intent}`;
 
+  void enviarReembolso({
+    usuarioId: pagamento.usuarioId,
+    centavos: delta,
+    debitadoCentavos: resultado.debitado,
+    total: totalReembolsado >= pagamento.centavos,
+    idempotencia: `reembolso:${pagamento.id}:${totalReembolsado}`,
+  });
+
   if (resultado.descoberto > 0) {
     void alertar("aviso", "Reembolso maior que o saldo do cliente", {
       usuarioId: pagamento.usuarioId,
@@ -480,8 +511,16 @@ async function registrarDisputa(disputa: Stripe.Dispute): Promise<string> {
       motivo: disputa.reason,
       saldoRetido: formatarCentavos(resultado.congelado),
     },
-    { forcar: true },
+    // O e-mail da equipe sai pelo modelo específico de disputa, abaixo.
+    { forcar: true, semEmail: true },
   );
+  void enviarContaSuspensa({ usuarioId: pagamento.usuarioId });
+  void enviarDisputaAdmin({
+    usuarioId: pagamento.usuarioId,
+    centavos: disputa.amount,
+    motivo: disputa.reason ?? null,
+    disputaId: disputa.id,
+  });
   return `disputa registrada: ${disputa.id}`;
 }
 

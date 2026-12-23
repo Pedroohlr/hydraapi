@@ -2,6 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
+import { after } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { exigirUsuario, pendenciaParaComprar, pendenciaParaRecarga } from "@/lib/guarda";
@@ -20,6 +21,7 @@ import { CHAVES_CONFIG, lerConfig } from "@/lib/precos";
 import { exigirProdutoAtivo, ProdutoIndisponivel, statusDosProdutos, type IdProduto } from "@/lib/produtos";
 import { consumirLimite } from "@/lib/limite-taxa";
 import { log } from "@/lib/log";
+import { enviarListaEspera } from "@/lib/email";
 import { paraCentavos } from "@/lib/formato";
 import { CATEGORIAS_SUPORTE, ehServidor, nomeServico, referencia } from "@/lib/dominio";
 import { listarPaisesDoServico } from "@/lib/meusms";
@@ -169,11 +171,16 @@ export async function registrarInteresse(produto: string): Promise<ResultadoInte
   if (status[produto as IdProduto] === "ativo") {
     return { ok: false, erro: "Este produto já está disponível." };
   }
+  const ja = await prisma.interesseProduto.findUnique({
+    where: { usuarioId_produto: { usuarioId: usuario.id, produto } },
+    select: { id: true },
+  });
   await prisma.interesseProduto.upsert({
     where: { usuarioId_produto: { usuarioId: usuario.id, produto } },
     create: { usuarioId: usuario.id, produto },
     update: {},
   });
+  if (!ja) after(() => enviarListaEspera({ usuarioId: usuario.id, produto }));
   revalidatePath(`/app/comprar/${produto}`);
   return { ok: true };
 }

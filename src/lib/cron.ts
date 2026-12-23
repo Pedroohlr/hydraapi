@@ -9,6 +9,7 @@ import { gravarConfig, lerConfig } from "./precos";
 import { formatarCentavos } from "./formato";
 import { alertar } from "./alertas";
 import { log } from "./log";
+import { executarRotinasEmail } from "./email/rotinas";
 
 /** Chaves de Config usadas pelo cron (lidas pelo admin e pelo /api/health). */
 export const CHAVES_CRON = {
@@ -136,8 +137,10 @@ export async function executarCron(): Promise<ResultadoCron> {
   let saude: Record<string, unknown> | undefined;
   const ultimaSaude = Date.parse(await lerConfig(CHAVES_CRON.ultimaSaude));
   if (!Number.isFinite(ultimaSaude) || Date.now() - ultimaSaude > INTERVALO_SAUDE_MS) {
-    saude = await verificarSaude();
     await gravarConfig(CHAVES_CRON.ultimaSaude, new Date().toISOString());
+    saude = await verificarSaude();
+    // E-mails agendados (lembrete de confirmação, saldo parado, resumo diário).
+    saude.emails = await executarRotinasEmail();
   }
 
   // 4. Limpeza.

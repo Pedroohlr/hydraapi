@@ -18,6 +18,8 @@ import {
   excluirConta,
   reenviarVerificacao,
   sairDosOutrosDispositivos,
+  salvarNotificacoes,
+  solicitarTrocaEmail,
   trocarSenha,
   type ResultadoConta,
 } from "@/app/(cliente)/app/conta/actions";
@@ -252,6 +254,125 @@ export function ContaExcluir({
           {enviando ? "Excluindo…" : "Excluir minha conta definitivamente"}
         </Button>
       </div>
+    </form>
+  );
+}
+
+// ---------------------------------------------------------------------------
+
+export function ContaTrocarEmail() {
+  const formRef = useRef<HTMLFormElement>(null);
+  const [aberto, setAberto] = useState(false);
+  const { executar, enviando, erro } = useAcaoConta(solicitarTrocaEmail, () => {
+    formRef.current?.reset();
+    setAberto(false);
+  });
+  if (!aberto) {
+    return (
+      <Button variant="secondary" size="sm" onPress={() => setAberto(true)}>
+        <Icon icon="lucide:mail" className="size-4" />
+        Trocar e-mail
+      </Button>
+    );
+  }
+  return (
+    <form ref={formRef} action={executar} className="space-y-3">
+      <TextField name="novoEmail" type="email" isRequired fullWidth autoComplete="email" maxLength={254}>
+        <Label>Novo e-mail</Label>
+        <Input inputMode="email" />
+        <Description>Enviaremos um link de confirmação para ele. A troca só vale depois do clique.</Description>
+      </TextField>
+      <TextField name="senha" type="password" isRequired fullWidth autoComplete="current-password">
+        <Label>Sua senha atual</Label>
+        <Input />
+      </TextField>
+      {erro && <AlertaForm>{erro}</AlertaForm>}
+      <div className="flex flex-wrap gap-2">
+        <Button type="submit" variant="primary" size="sm" isPending={enviando}>
+          {enviando ? "Enviando…" : "Enviar link de confirmação"}
+        </Button>
+        <Button type="button" variant="ghost" size="sm" onPress={() => setAberto(false)}>
+          Cancelar
+        </Button>
+      </div>
+    </form>
+  );
+}
+
+// ---------------------------------------------------------------------------
+
+function Opcao({
+  name,
+  inicial,
+  titulo,
+  descricao,
+  onChange,
+}: {
+  name: string;
+  inicial: boolean;
+  titulo: string;
+  descricao: string;
+  onChange?: (v: boolean) => void;
+}) {
+  return (
+    <Checkbox name={name} value="on" defaultSelected={inicial} onChange={onChange}>
+      <Checkbox.Control>
+        <Checkbox.Indicator />
+      </Checkbox.Control>
+      <Checkbox.Content>
+        <Label>{titulo}</Label>
+        <Description>{descricao}</Description>
+      </Checkbox.Content>
+    </Checkbox>
+  );
+}
+
+export function ContaNotificacoes({
+  emailMarketing,
+  emailCodigoSms,
+  alertaSaldo,
+}: {
+  emailMarketing: boolean;
+  emailCodigoSms: boolean;
+  /** Valor formatado ("10,00") ou null se desligado. */
+  alertaSaldo: string | null;
+}) {
+  const [saldoLigado, setSaldoLigado] = useState(alertaSaldo !== null);
+  const { executar, enviando, erro } = useAcaoConta(salvarNotificacoes);
+  return (
+    <form action={executar} className="space-y-4">
+      <p className="text-sm text-muted">
+        Recibos, estornos, avisos de segurança e respostas do suporte são sempre enviados.
+      </p>
+      <Opcao
+        name="alertaSaldoLigado"
+        inicial={alertaSaldo !== null}
+        titulo="Avisar quando meu saldo estiver baixo"
+        descricao="No máximo um e-mail por dia."
+        onChange={setSaldoLigado}
+      />
+      {saldoLigado && (
+        <TextField name="alertaSaldo" defaultValue={alertaSaldo ?? "10,00"} isRequired className="max-w-48">
+          <Label>Avisar abaixo de (R$)</Label>
+          <Input inputMode="decimal" />
+        </TextField>
+      )}
+      <Opcao
+        name="emailCodigoSms"
+        inicial={emailCodigoSms}
+        titulo="Receber o código do SMS também por e-mail"
+        descricao="Só para compras feitas pelo painel. Útil se você fecha a aba antes do código chegar."
+      />
+      <Opcao
+        name="emailMarketing"
+        inicial={emailMarketing}
+        titulo="Novidades e promoções"
+        descricao="Novos serviços, países e ofertas. Você pode sair quando quiser."
+      />
+      {erro && <AlertaForm>{erro}</AlertaForm>}
+      <Button type="submit" variant="primary" size="sm" isPending={enviando}>
+        {enviando ? "Salvando…" : "Salvar preferências"}
+      </Button>
     </form>
   );
 }

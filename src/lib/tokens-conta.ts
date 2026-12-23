@@ -12,6 +12,7 @@ import { prisma } from "./prisma";
 export const VALIDADE_TOKEN_MS: Record<TipoToken, number> = {
   VERIFICAR_EMAIL: 48 * 60 * 60 * 1000,
   RECUPERAR_SENHA: 60 * 60 * 1000,
+  TROCAR_EMAIL: 24 * 60 * 60 * 1000,
 };
 
 function hashToken(token: string) {
@@ -23,7 +24,7 @@ function formatoValido(token: string) {
 }
 
 /** Gera um token novo e invalida os anteriores do mesmo tipo. Devolve o texto puro. */
-export async function emitirToken(usuarioId: string, tipo: TipoToken): Promise<string> {
+export async function emitirToken(usuarioId: string, tipo: TipoToken, dados?: string): Promise<string> {
   const token = randomBytes(32).toString("base64url");
   await prisma.$transaction([
     prisma.tokenUsuario.deleteMany({ where: { usuarioId, tipo, usadoEm: null } }),
@@ -32,6 +33,7 @@ export async function emitirToken(usuarioId: string, tipo: TipoToken): Promise<s
         usuarioId,
         tipo,
         tokenHash: hashToken(token),
+        dados: dados ?? null,
         expiraEm: new Date(Date.now() + VALIDADE_TOKEN_MS[tipo]),
       },
     }),
@@ -56,7 +58,7 @@ export async function tokenValido(tipo: TipoToken, token: string | undefined | n
 export async function consumirToken(
   tipo: TipoToken,
   token: string | undefined | null,
-): Promise<{ usuarioId: string } | null> {
+): Promise<{ usuarioId: string; dados: string | null } | null> {
   if (!token || !formatoValido(token)) return null;
   const agora = new Date();
   const registro = await prisma.tokenUsuario.findUnique({ where: { tokenHash: hashToken(token) } });
@@ -68,7 +70,7 @@ export async function consumirToken(
     data: { usadoEm: agora },
   });
   if (count !== 1) return null;
-  return { usuarioId: registro.usuarioId };
+  return { usuarioId: registro.usuarioId, dados: registro.dados };
 }
 
 /** Invalida tudo que estiver pendente (troca de senha, exclusão de conta). */

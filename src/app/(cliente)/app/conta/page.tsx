@@ -8,8 +8,10 @@ import {
   ContaExcluir,
   ContaFormNome,
   ContaFormSenha,
+  ContaNotificacoes,
   ContaReenviarVerificacao,
   ContaSairDeTodos,
+  ContaTrocarEmail,
 } from "@/components/conta-formularios";
 
 export const metadata: Metadata = {
@@ -63,9 +65,10 @@ export default async function ContaPage() {
             )}
           </div>
           <p className="text-xs text-muted">
-            Cliente desde {formatarData(usuario.criadoEm)}. Para trocar o e-mail, fale com o suporte.
+            Cliente desde {formatarData(usuario.criadoEm)}.
           </p>
         </div>
+        {smtp && <ContaTrocarEmail />}
         <ContaFormNome nome={usuario.nome} />
       </Secao>
 
@@ -81,6 +84,18 @@ export default async function ContaPage() {
           <ContaReenviarVerificacao />
         </Secao>
       )}
+
+      <Secao titulo="Notificações por e-mail" descricao="Escolha quais avisos opcionais você quer receber.">
+        <ContaNotificacoes
+          emailMarketing={usuario.emailMarketing}
+          emailCodigoSms={usuario.emailCodigoSms}
+          alertaSaldo={
+            usuario.alertaSaldoCentavos === null
+              ? null
+              : (usuario.alertaSaldoCentavos / 100).toFixed(2).replace(".", ",")
+          }
+        />
+      </Secao>
 
       <Secao
         titulo="Alterar senha"

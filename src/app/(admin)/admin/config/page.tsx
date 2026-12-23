@@ -9,7 +9,7 @@ import { BotaoAcao } from "@/components/admin/botao-acao";
 import { exigirAdmin } from "@/lib/guarda";
 import { prisma } from "@/lib/prisma";
 import { verificarEnv } from "@/lib/env";
-import { emailConfigurado } from "@/lib/email";
+import { emailConfigurado, provedorEmail } from "@/lib/email";
 import { webshareConfigurado } from "@/lib/webshare";
 import { stripeConfigurada } from "@/lib/stripe";
 import { CHAVES_CONFIG, lerTodaConfig } from "@/lib/precos";
@@ -184,11 +184,13 @@ export default async function ConfigPage() {
           />
           <LinhaStatus
             ok={smtpOk}
-            titulo="E-mail (SMTP)"
+            titulo="E-mail transacional"
             detalhe={
               smtpOk
-                ? `SMTP_HOST configurado (${process.env.SMTP_HOST}).`
-                : "Sem SMTP, e-mails de verificação, recuperação de senha e avisos não são enviados (só aparecem no log)."
+                ? provedorEmail() === "resend"
+                  ? "Resend configurado (RESEND_API_KEY). Modelos, testes e histórico em E-mails."
+                  : `SMTP configurado (${process.env.SMTP_HOST}).`
+                : "Sem RESEND_API_KEY, e-mails de verificação, recuperação de senha e avisos não são enviados (só aparecem no log)."
             }
           />
           <LinhaStatus

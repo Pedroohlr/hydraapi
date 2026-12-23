@@ -20,6 +20,7 @@ import { formatarCentavos } from "./formato";
 import { inicioDoDia } from "./datas";
 import { registrarAuditoria } from "./auditoria";
 import { alertar } from "./alertas";
+import { enviarCodigoSms, enviarEstorno, verificarSaldoBaixo } from "./email";
 import { log } from "./log";
 
 /**
@@ -437,7 +438,9 @@ export async function comprarNumero(dados: DadosCompra): Promise<ResultadoCompra
     };
   }
 
-  return { ok: true, pedido: await aplicarCriacao(pedido, noProvedor) };
+  const criado = await aplicarCriacao(pedido, noProvedor);
+  void verificarSaldoBaixo(usuarioId);
+  return { ok: true, pedido: criado };
 }
 
 /**
@@ -548,6 +551,10 @@ export async function estornar(
     );
 
     return true;
+  }).then((feito) => {
+    // Fora da transação: e-mail só depois do commit (e nunca derruba nada).
+    if (feito) void enviarEstorno(pedidoId, "auto");
+    return feito;
   });
 }
 
@@ -591,6 +598,7 @@ export async function estornarManual(
     return true;
   });
 
+  if (feito) void enviarEstorno(pedidoId, "manual", texto);
   return feito ? { ok: true } : { ok: false, erro: "Este pedido já foi estornado." };
 }
 
@@ -626,6 +634,9 @@ async function aplicarEstado(pedido: Pedido, doProvedor: PedidoProvedor): Promis
       falhasNaoEncontrado: 0,
     },
   });
+
+  // Primeiro SMS deste pedido: e-mail com o código (se o cliente pediu).
+  if (recebeuSms && !pedido.smsRecebidoEm) void enviarCodigoSms(atualizado.id);
 
   const fim = MOTIVO_POR_STATUS[doProvedor.status];
   if (fim && !recebeuSms && !atualizado.estornadoEm) {

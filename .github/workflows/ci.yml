@@ -80,6 +80,9 @@ jobs:
       - name: Testes da API pública
         run: npm run test:api
 
+      - name: Testes dos e-mails
+        run: npm run test:email
+
   docker:
     name: Build da imagem Docker
     runs-on: ubuntu-latest

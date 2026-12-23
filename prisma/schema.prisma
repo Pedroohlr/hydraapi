@@ -93,6 +93,19 @@ model Usuario {
   ultimoLoginEm     DateTime?
   ultimoIp          String?
 
+  /// Preferências de e-mail. Marketing é opt-in (LGPD): nasce desligado.
+  emailMarketing        Boolean   @default(false)
+  emailMarketingEm      DateTime?
+  /// Avisar quando o saldo cair abaixo deste valor (null = desligado).
+  alertaSaldoCentavos   Int?
+  /// Mandar o código do SMS também por e-mail (desligado por padrão).
+  emailCodigoSms        Boolean   @default(false)
+  /// Controle de frequência dos e-mails automáticos (um de cada por janela).
+  lembreteVerificacaoEm DateTime?
+  avisoSaldoBaixoEm     DateTime?
+  avisoCheckoutEm       DateTime?
+  reativacaoEm          DateTime?
+
   criadoEm          DateTime  @default(now())
   atualizadoEm      DateTime  @updatedAt
 
@@ -104,6 +117,7 @@ model Usuario {
   tickets             Ticket[]
   tokens              TokenUsuario[]
   interesses          InteresseProduto[]
+  emails              EnvioEmail[]
 
   @@index([criadoEm])
   @@index([papel, criadoEm])
@@ -112,6 +126,7 @@ model Usuario {
 enum TipoToken {
   VERIFICAR_EMAIL
   RECUPERAR_SENHA
+  TROCAR_EMAIL
 }
 
 /// Token de uso único enviado por e-mail. Só o hash SHA-256 fica gravado.
@@ -120,6 +135,8 @@ model TokenUsuario {
   usuarioId String
   usuario   Usuario   @relation(fields: [usuarioId], references: [id], onDelete: Cascade)
   tipo      TipoToken
+  /// Dado extra do token (TROCAR_EMAIL guarda o e-mail novo).
+  dados     String?
   tokenHash String    @unique
   expiraEm  DateTime
   usadoEm   DateTime?
@@ -135,6 +152,8 @@ model InteresseProduto {
   usuario   Usuario  @relation(fields: [usuarioId], references: [id], onDelete: Cascade)
   produto   String
   criadoEm  DateTime @default(now())
+  /// Quando recebeu o e-mail "produto lançado".
+  avisadoEm DateTime?
 
   @@unique([usuarioId, produto])
   @@index([produto])
@@ -447,4 +466,30 @@ model MensagemTicket {
   criadoEm DateTime @default(now())
 
   @@index([ticketId, criadoEm])
+}
+
+enum StatusEnvioEmail {
+  ENVIADO
+  FALHOU
+  SIMULADO
+}
+
+/// Histórico de e-mails (sem o corpo): auditoria, suporte ("não recebi") e
+/// métricas de entrega. O conteúdo não é guardado porque pode ter link de token.
+model EnvioEmail {
+  id         String           @id @default(cuid())
+  usuarioId  String?
+  usuario    Usuario?         @relation(fields: [usuarioId], references: [id], onDelete: SetNull)
+  para       String
+  modelo     String
+  assunto    String
+  status     StatusEnvioEmail
+  provedor   String?
+  provedorId String?
+  erro       String?
+  criadoEm   DateTime         @default(now())
+
+  @@index([usuarioId, criadoEm])
+  @@index([modelo, criadoEm])
+  @@index([criadoEm])
 }
