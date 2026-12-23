@@ -1,0 +1,331 @@
+// Esquema do Hydra: números virtuais, proxy e (depois) contas e e-mail
+// temporário, todos atrás do mesmo `Pedido` e da mesma carteira.
+//
+// Regras de dinheiro que valem para todo o schema:
+//  - todo valor é Int em CENTAVOS de real (nunca float).
+//  - `Usuario.saldoCentavos` é um valor materializado: ele existe para leitura
+//    rápida, mas a verdade é a soma de `Lancamento.centavos` do usuário. Os
+//    dois só mudam dentro da mesma transação.
+//  - `custoCentavos` é o que pagamos ao fornecedor daquele tipo de produto;
+//    `vendaCentavos` é o que o cliente pagou. A diferença é a margem, e é por
+//    isso que os dois ficam gravados no pedido: o custo no fornecedor muda
+//    com o tempo (ou, no caso de custo manual, muda quando o admin edita).
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Papel {
+  CLIENTE
+  ADMIN
+}
+
+enum TipoLancamento {
+  RECARGA // crédito via Stripe
+  COMPRA // débito ao comprar um número
+  ESTORNO // crédito quando o SMS não chegou
+  AJUSTE // correção manual feita no admin
+  BONUS // crédito promocional
+}
+
+enum StatusPagamento {
+  PENDENTE
+  PAGO
+  EXPIRADO
+  FALHOU
+  REEMBOLSADO
+}
+
+/// Estados locais do pedido. Os quatro espelhados do meusms (AGUARDANDO,
+/// RECEBIDO, EXPIRADO, REPORTADO) só fazem sentido pra NUMERO_VIRTUAL; CRIANDO
+/// e FALHOU são nossos e valem pra qualquer tipo — cobrem a janela entre
+/// debitar a carteira e o fornecedor confirmar, e a falha nessa janela.
+/// Produto de entrega instantânea (PROXY) pula direto de CRIANDO pra
+/// CONCLUIDO ou FALHOU, sem passar pelos estados de espera.
+enum StatusPedido {
+  CRIANDO
+  AGUARDANDO
+  RECEBIDO
+  CONCLUIDO
+  CANCELADO
+  EXPIRADO
+  REPORTADO
+  FALHOU
+}
+
+/// Cada produto da loja tem fornecedor e ciclo de vida próprios, mas
+/// compartilham carteira, auth e checkout — ver `Pedido`.
+enum TipoProduto {
+  NUMERO_VIRTUAL
+  PROXY
+}
+
+model Usuario {
+  id                String    @id @default(cuid())
+  email             String    @unique
+  senhaHash         String
+  nome              String
+  papel             Papel     @default(CLIENTE)
+  /// Verificação de e-mail é pedida, não exigida: a conta compra sem isso.
+  emailVerificadoEm DateTime?
+  tokenVerificacao  String?   @unique
+  /// Materializado — ver nota no topo do arquivo.
+  saldoCentavos     Int       @default(0)
+  /// Quando preenchido, a conta não compra nem recarrega.
+  bloqueadoEm       DateTime?
+  motivoBloqueio    String?
+  stripeCustomerId  String?   @unique
+  criadoEm          DateTime  @default(now())
+  atualizadoEm      DateTime  @updatedAt
+
+  lancamentos         Lancamento[]
+  pagamentos          Pagamento[]
+  pedidos             Pedido[]
+  contasNoFornecedor  UsuarioFornecedor[]
+  chavesApi           ChaveApi[]
+  tickets             Ticket[]
+
+  @@index([criadoEm])
+}
+
+/// Chave de API que o CLIENTE usa pra integrar com a nossa API pública — não
+/// confundir com a chave que a gente guarda de um fornecedor (meusms/webshare).
+/// Só o hash fica gravado: a chave em texto puro é devolvida uma vez, na
+/// criação, igual todo serviço sério faz (Stripe, GitHub). Se o banco vazar,
+/// a chave não serve pra nada sozinha.
+model ChaveApi {
+  id        String    @id @default(cuid())
+  usuarioId String
+  usuario   Usuario   @relation(fields: [usuarioId], references: [id], onDelete: Cascade)
+
+  chaveHash String  @unique
+  /// Pedaço visível pro cliente reconhecer a chave sem guardar o valor
+  /// inteiro em lugar nenhum (nem nós temos mais o texto puro depois daqui).
+  prefixo   String
+  nome      String  @default("Chave padrão")
+
+  ultimoUsoEm DateTime?
+  revogadaEm  DateTime?
+  criadoEm    DateTime  @default(now())
+
+  @@index([usuarioId])
+}
+
+/// Livro-caixa da carteira. Nunca é editado nem apagado: correção se faz com
+/// um lançamento novo do tipo AJUSTE.
+model Lancamento {
+  id                  String         @id @default(cuid())
+  usuarioId           String
+  usuario             Usuario        @relation(fields: [usuarioId], references: [id], onDelete: Cascade)
+  tipo                TipoLancamento
+  /// Positivo credita, negativo debita.
+  centavos            Int
+  /// Saldo do usuário depois deste lançamento, para auditoria.
+  saldoDepoisCentavos Int
+  descricao           String
+  pedidoId            String?
+  pedido              Pedido?        @relation(fields: [pedidoId], references: [id], onDelete: SetNull)
+  pagamentoId         String?
+  pagamento           Pagamento?     @relation(fields: [pagamentoId], references: [id], onDelete: SetNull)
+  /// Admin que fez o AJUSTE, quando for o caso.
+  autorId             String?
+  criadoEm            DateTime       @default(now())
+
+  @@index([usuarioId, criadoEm])
+  @@index([tipo, criadoEm])
+}
+
+model Pagamento {
+  id        String  @id @default(cuid())
+  usuarioId String
+  usuario   Usuario @relation(fields: [usuarioId], references: [id], onDelete: Cascade)
+
+  stripeSessionId       String  @unique
+  stripePaymentIntentId String? @unique
+
+  /// Valor em BRL — a moeda em que recebemos (settlement currency).
+  centavos Int
+
+  /// Adaptive Pricing: o que o cliente efetivamente viu e pagou. Guardado só
+  /// para suporte e conferência; o crédito na carteira usa sempre `centavos`.
+  moedaApresentada String?
+  valorApresentado Int?
+
+  status   StatusPagamento @default(PENDENTE)
+  criadoEm DateTime        @default(now())
+  pagoEm   DateTime?
+
+  lancamentos Lancamento[]
+
+  @@index([usuarioId, criadoEm])
+  @@index([status])
+}
+
+model Pedido {
+  id        String      @id @default(cuid())
+  usuarioId String
+  usuario   Usuario     @relation(fields: [usuarioId], references: [id], onDelete: Cascade)
+  tipo      TipoProduto @default(NUMERO_VIRTUAL)
+
+  /// Id da ativação no meusms. Fica nulo entre o débito e a confirmação do
+  /// provedor, e também quando a compra falha. Só usado por NUMERO_VIRTUAL —
+  /// PROXY referencia o fornecedor via `UsuarioFornecedor`, não aqui.
+  meusmsId Int? @unique
+
+  produto String
+  /// Null em quem não é NUMERO_VIRTUAL — proxy não tem servidor do meusms.
+  servidor  Int?
+  pais      String  @default("brazil")
+  operadora String?
+  ddd       Int?
+  telefone  String?
+
+  /// Unidade do produto: sempre 1 em NUMERO_VIRTUAL; em PROXY é GB comprado
+  /// nesse pedido (um top-up no limite do sub-usuário, não um produto novo).
+  quantidade Int @default(1)
+
+  custoCentavos Int
+  vendaCentavos Int
+
+  status StatusPedido @default(CRIANDO)
+
+  /// Cópia das mensagens do meusms (code, text, sender, received_at).
+  mensagens  Json    @default("[]")
+  /// Espelha `mensagens.length > 0` — é esse campo, e não o status, que
+  /// define se o cliente recebeu o código.
+  recebeuSms Boolean @default(false)
+
+  /// Dados específicos do tipo que não cabem nas colunas acima (ex.: em
+  /// PROXY, snapshot de host/porta/usuário/senha entregues nesse pedido).
+  detalhes Json @default("{}")
+
+  /// Preenchido quando devolvemos o valor à carteira. Impede estorno dobrado.
+  estornadoEm DateTime?
+
+  expiraEm       DateTime?
+  sincronizadoEm DateTime?
+  criadoEm       DateTime  @default(now())
+  atualizadoEm   DateTime  @updatedAt
+
+  lancamentos Lancamento[]
+
+  @@index([usuarioId, criadoEm])
+  @@index([status, sincronizadoEm])
+}
+
+/// Conta persistente de um usuário num fornecedor de produto instantâneo
+/// (hoje só proxy/Webshare). Existe porque, ao contrário do número, o cliente
+/// não ganha uma credencial nova a cada compra — ele tem UM sub-usuário no
+/// fornecedor, e cada `Pedido` de GB só aumenta o limite desse sub-usuário já
+/// existente (ou cria o primeiro, na estreia).
+model UsuarioFornecedor {
+  id         String   @id @default(cuid())
+  usuarioId  String
+  usuario    Usuario  @relation(fields: [usuarioId], references: [id], onDelete: Cascade)
+  fornecedor String
+
+  /// Id do sub-usuário no lado do fornecedor (ex.: id numérico do Webshare).
+  referencia String
+
+  /// Credenciais e estado vivo (usuário/senha/host/porta/limite atual) —
+  /// espelha o que o fornecedor devolveu na última sincronização.
+  detalhes Json @default("{}")
+
+  criadoEm     DateTime @default(now())
+  atualizadoEm DateTime @updatedAt
+
+  @@unique([usuarioId, fornecedor])
+}
+
+/// Política de preço. Um registro com `servidor` nulo vale para todos os
+/// servidores daquele produto; um com servidor definido tem prioridade.
+/// Sem registro ativo, o serviço simplesmente não é vendido.
+model PrecoServico {
+  id      String      @id @default(cuid())
+  tipo    TipoProduto @default(NUMERO_VIRTUAL)
+  produto String
+  /// Só usado em NUMERO_VIRTUAL — os outros tipos não têm servidor.
+  servidor Int?
+
+  /// Markup sobre o custo, em porcento. Nulo usa o markup padrão global.
+  markupPct Decimal? @db.Decimal(6, 2)
+
+  /// Quando definido, ignora custo e markup e vende por este valor.
+  precoFixoCentavos Int?
+
+  /// Piso de preço, para o markup não gerar valor irrisório.
+  minimoCentavos Int?
+
+  /// Custo quando o fornecedor não tem catálogo com preço ao vivo (caso do
+  /// Webshare: é um valor por GB que o admin configura à mão, não um preço
+  /// que a gente consulta na hora da compra como faz com o meusms).
+  custoManualCentavos Int?
+
+  ativo        Boolean  @default(true)
+  criadoEm     DateTime @default(now())
+  atualizadoEm DateTime @updatedAt
+
+  @@unique([tipo, produto, servidor])
+  @@index([ativo])
+}
+
+/// Configuração chave/valor editável no admin (markup padrão, recarga mínima,
+/// nome da loja). Valores ficam como texto e são convertidos na leitura.
+model Config {
+  chave        String   @id
+  valor        String
+  atualizadoEm DateTime @updatedAt
+}
+
+/// Idempotência de webhook: a Stripe reentrega eventos, e creditar a carteira
+/// duas vezes pelo mesmo pagamento seria prejuízo direto.
+model EventoStripe {
+  id           String   @id
+  tipo         String
+  processadoEm DateTime @default(now())
+}
+
+enum StatusTicket {
+  ABERTO
+  FECHADO
+}
+
+/// Ticket de suporte. Reabre sozinho se o cliente responder um ticket
+/// FECHADO — fechar não é bloquear a conversa, é só sinalizar "resolvido".
+model Ticket {
+  id        String       @id @default(cuid())
+  usuarioId String
+  usuario   Usuario      @relation(fields: [usuarioId], references: [id], onDelete: Cascade)
+  assunto   String
+  status    StatusTicket @default(ABERTO)
+
+  criadoEm     DateTime  @default(now())
+  /// Sobe a cada mensagem nova — é por isso que a lista do admin ordena por
+  /// aqui, não por criadoEm: ticket com resposta recente do cliente sobe.
+  atualizadoEm DateTime  @updatedAt
+  fechadoEm    DateTime?
+
+  mensagens MensagemTicket[]
+
+  @@index([usuarioId, criadoEm])
+  @@index([status, atualizadoEm])
+}
+
+model MensagemTicket {
+  id       String  @id @default(cuid())
+  ticketId String
+  ticket   Ticket  @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+
+  /// true = suporte/admin escreveu; false = o próprio cliente dono do ticket.
+  deAdmin Boolean @default(false)
+  texto   String
+
+  criadoEm DateTime @default(now())
+
+  @@index([ticketId, criadoEm])
+}

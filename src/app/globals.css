@@ -1,0 +1,45 @@
+@import "tailwindcss";
+@import "@heroui/styles";
+
+body {
+  font-family: var(--font-geist-sans), Arial, Helvetica, sans-serif;
+}
+
+/* Paleta Hydra — verde sobre preto/cinza, por cima do tema dark padrão do
+   HeroUI. Fica fora de @layer de propósito: regra sem layer sempre vence
+   regra em @layer (ver pacote @heroui/styles), então um token aqui já
+   repagina os componentes inteiros sem tocar em classe nenhuma. Os tons
+   calculados do pacote (hover, soft, foreground) são color-mix() em cima de
+   var(--accent) etc., então eles seguem o valor novo sozinhos.
+   success fica com o hue original (~151) de propósito: perto o bastante do
+   accent (135) pra não destoar, longe o bastante pra "deu certo" não se
+   confundir com "ação principal". */
+[data-theme="dark"],
+.dark {
+  --background: oklch(0.08 0.003 142);
+  --foreground: oklch(0.97 0.002 142);
+
+  --surface: oklch(0.135 0.004 142);
+  --surface-secondary: oklch(0.175 0.005 142);
+  --surface-tertiary: oklch(0.21 0.005 142);
+  --overlay: oklch(0.15 0.004 142);
+
+  --muted: oklch(0.62 0.01 142);
+  --border: oklch(0.225 0.006 142);
+  --separator: oklch(0.195 0.006 142);
+  --default: oklch(0.225 0.005 142);
+  --default-foreground: var(--foreground);
+
+  --accent: oklch(0.78 0.19 135);
+  --accent-foreground: oklch(0.16 0.03 135);
+
+  --field-background: var(--surface-secondary);
+  --field-border: var(--border-secondary);
+  --field-border-width: 1px;
+}
+
+/* Fonte monoespaçada pro que é dado cru: número, código do SMS, chave. */
+.mono {
+  font-family: var(--font-geist-mono), ui-monospace, monospace;
+  font-variant-numeric: tabular-nums;
+}
