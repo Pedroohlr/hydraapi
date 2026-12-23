@@ -1,8 +1,12 @@
 import type { Metadata } from "next";
 import { Card, Chip } from "@heroui/react";
+import { headers } from "next/headers";
+import { Icon } from "@iconify/react";
 import { exigirUsuario } from "@/lib/guarda";
+import { getSessao, ipCliente } from "@/lib/auth";
+import { descreverDispositivo } from "@/lib/email";
 import { emailConfigurado } from "@/lib/email";
-import { formatarCentavos, formatarData } from "@/lib/formato";
+import { formatarCentavos, formatarData, formatarDataHora } from "@/lib/formato";
 import { Cabecalho } from "@/components/ui";
 import {
   ContaExcluir,
@@ -44,6 +48,9 @@ export default async function ContaPage() {
   const usuario = await exigirUsuario();
   const smtp = emailConfigurado();
   const verificado = Boolean(usuario.emailVerificadoEm);
+  const [sessao, ip, cab] = await Promise.all([getSessao(), ipCliente(), headers()]);
+  const dispositivo = descreverDispositivo(cab.get("user-agent"));
+  const inicioSessao = sessao?.ini ? new Date(sessao.ini * 1000) : null;
 
   return (
     <div className="space-y-6 max-w-2xl">
@@ -108,6 +115,35 @@ export default async function ContaPage() {
         titulo="Sessões"
         descricao="Perdeu um celular ou entrou num computador que não é seu? Encerre o acesso em todos os outros dispositivos."
       >
+        <div className="rounded-xl border border-border bg-surface-secondary/60 p-3 sm:p-4 flex items-start gap-3">
+          <Icon icon="lucide:shield-check" className="size-5 text-success shrink-0 mt-0.5" aria-hidden />
+          <div className="min-w-0 space-y-0.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <p className="font-medium text-sm">{dispositivo}</p>
+              <Chip size="sm" color="success" variant="soft">
+                Esta sessão
+              </Chip>
+            </div>
+            <p className="text-xs text-muted">
+              IP <span className="mono">{ip === "desconhecido" ? "não identificado" : ip}</span>
+              {inicioSessao && (
+                <>
+                  {" "}· entrou em <span className="mono">{formatarDataHora(inicioSessao)}</span>
+                </>
+              )}
+            </p>
+            {usuario.ultimoLoginEm && (
+              <p className="text-xs text-muted">
+                Último login na conta: <span className="mono">{formatarDataHora(usuario.ultimoLoginEm)}</span>
+                {usuario.ultimoIp && usuario.ultimoIp !== ip && (
+                  <>
+                    {" "}· IP <span className="mono">{usuario.ultimoIp}</span>
+                  </>
+                )}
+              </p>
+            )}
+          </div>
+        </div>
         <ContaSairDeTodos />
       </Secao>
 
