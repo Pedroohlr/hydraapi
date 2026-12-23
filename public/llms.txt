@@ -1,0 +1,36 @@
+# Hydra
+
+> Hydra é um serviço brasileiro de números virtuais para receber SMS de verificação (WhatsApp, Telegram, Google, Instagram, iFood, Uber e muitos outros). O cliente recarrega uma carteira pré-paga em reais (Pix ou cartão), compra um número para um serviço específico e recebe o código no painel ou pela API. Se nenhum SMS chegar dentro do prazo (cerca de 20 minutos), o pedido é cancelado e o valor volta automaticamente para o saldo.
+
+Pontos importantes:
+
+- Cobrança: o valor fica reservado na compra e só é cobrado se o código chegar. Sem código, reembolso automático no saldo.
+- Os números recebem apenas SMS (não recebem ligações nem mensagens de WhatsApp).
+- Cada número é temporário e serve para uma verificação; não é uma linha permanente.
+- Uso permitido apenas para verificar contas próprias, respeitando os termos de cada serviço.
+- Preços em BRL, exibidos antes da compra. Sem mensalidade.
+- API REST com chave própria (cabeçalho `X-Api-Key`), respostas JSON, idempotência na compra.
+- Em breve: proxies e e-mail temporário (ainda não disponíveis).
+
+## Páginas principais
+
+- [Página inicial](/): como funciona, preços atualizados, garantia e perguntas frequentes
+- [Números por serviço](/numero-virtual): guias com passo a passo e preço "a partir de"
+- [Documentação da API](/docs): autenticação, endpoints, erros, limites e exemplos
+- [Especificação OpenAPI](/api/v1/openapi.json): contrato da API em OpenAPI 3.1
+- [Criar conta](/cadastrar)
+
+## Guias por serviço
+
+- [WhatsApp](/numero-virtual/whatsapp)
+- [Telegram](/numero-virtual/telegram)
+- [Google / Gmail](/numero-virtual/gmail)
+- [Instagram](/numero-virtual/instagram)
+- [Facebook](/numero-virtual/facebook)
+- [TikTok](/numero-virtual/tiktok)
+- [iFood](/numero-virtual/ifood)
+- [Uber](/numero-virtual/uber)
+- [Mercado Livre / Mercado Pago](/numero-virtual/mercado-livre)
+- [Shopee](/numero-virtual/shopee)
+- [Discord](/numero-virtual/discord)
+- [Microsoft](/numero-virtual/microsoft)

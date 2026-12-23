@@ -1,85 +1,89 @@
-# meusms — SaaS de números virtuais
+# Hydra — números virtuais para receber SMS
 
-Revenda de números virtuais para receber SMS, com carteira pré-paga,
-pagamento pela Stripe e painel administrativo. Next.js (frontend e backend no
-mesmo projeto), HeroUI v3, Postgres via Prisma.
+SaaS de números virtuais para receber SMS de verificação, com carteira
+pré-paga em reais (Stripe: Pix e cartão), reembolso automático quando o
+código não chega, painel do cliente, API pública e painel administrativo.
+Next.js 16 (App Router, frontend e backend no mesmo projeto), HeroUI v3,
+Tailwind 4, Postgres via Prisma 5.
 
-O fornecedor é o [meusms.com](https://meusms.com). A chave dele é sua e nunca
-sai do servidor: o cliente final compra do seu catálogo, com o seu preço, e
-debita da carteira dele.
+O estoque de números vem de um fornecedor de SMS por API (`MEUSMS_API_KEY`).
+A chave fica só no servidor: o cliente final compra do catálogo da Hydra, com
+o preço da Hydra, e debita da própria carteira. O nome do fornecedor nunca
+aparece para o cliente.
 
-## Subindo o projeto
+Produtos: **números/SMS** no lançamento; proxies e e-mail temporário estão
+"em breve" (lista de espera no painel).
+
+- Deploy em produção (Easypanel, Docker, cron, Stripe, backups): **[DEPLOY.md](DEPLOY.md)**
+- Todas as variáveis de ambiente, comentadas: **[.env.example](.env.example)**
+
+## Desenvolvimento local
+
+Requisitos: Node 22, Docker (para o Postgres).
 
 ```bash
-docker compose up -d        # Postgres na 5432
-cp .env.example .env        # preencha os valores
-npm install
-npm run db:migrate          # cria as tabelas
-npm run dev
+docker compose up -d          # Postgres 16 na 5432
+cp .env.example .env          # preencha JWT_SECRET, CRON_SECRET, MEUSMS_API_KEY...
+npm install                   # roda `prisma generate` no postinstall
+npm run db:migrate            # aplica as migrations
+npx tsx --conditions=react-server scripts/criar-admin.ts voce@exemplo.com "Seu Nome"
+npm run dev                   # http://localhost:3000
 ```
 
-O **primeiro cadastro em `/cadastrar` vira ADMIN** automaticamente — sem isso
-não haveria como entrar no painel numa instalação nova. Os seguintes são
-clientes.
+Sem `SMTP_HOST`, os e-mails (verificação, recuperação de senha) não são
+enviados: o link aparece no terminal. Sem `STRIPE_SECRET_KEY`, a recarga fica
+desligada. Para testar o webhook localmente:
+`stripe listen --forward-to localhost:3000/api/stripe/webhook`.
 
-### Variáveis obrigatórias
+O cron que expira pedidos e devolve saldo não roda sozinho em dev; chame à mão
+quando precisar:
 
-| Variável | Para quê |
+```bash
+curl -H "Authorization: Bearer $CRON_SECRET" http://localhost:3000/api/cron/sincronizar
+```
+
+## Scripts
+
+| Comando | O que faz |
 | --- | --- |
-| `DATABASE_URL` | Postgres |
-| `JWT_SECRET` | assina o cookie de sessão |
-| `MEUSMS_API_KEY` | sua chave de revenda no fornecedor |
-| `STRIPE_SECRET_KEY` | sem ela, ninguém recarrega |
-| `STRIPE_WEBHOOK_SECRET` | **sem ela o cliente paga e o saldo não entra** |
-| `APP_URL` | monta as URLs de retorno do checkout |
-| `CRON_SECRET` | protege `/api/cron/sincronizar` |
+| `npm run dev` | Servidor de desenvolvimento (Turbopack) |
+| `npm run build` / `npm start` | Build de produção (`output: "standalone"`) e start local |
+| `npm run typecheck` | `next typegen` + `tsc --noEmit` |
+| `npm run lint` | ESLint |
+| `npm run test:core` | Teste do núcleo financeiro contra o Postgres local, com fornecedor e Stripe simulados |
+| `npm run db:migrate` | Cria/aplica migration em dev (`prisma migrate dev`) |
+| `npm run db:deploy` | Aplica migrations pendentes (`prisma migrate deploy`) |
+| `npm run db:studio` | Prisma Studio |
+| `npm run icons:gerar` | Regera `src/lib/icones-embutidos.ts` a partir de `@iconify-json/*` |
 
-Gere segredos com
-`node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`.
+## Docker
 
-### Ligando a Stripe
-
-1. Chave secreta → `STRIPE_SECRET_KEY`.
-2. Ative o **Adaptive Pricing** em Configurações → Adaptive Pricing. É o que
-   faz o cliente ver o preço na moeda dele enquanto você recebe em real.
-3. Em Formas de pagamento, habilite Pix, cartões e carteiras. O Stripe Link já
-   vem embutido no Checkout.
-4. Webhook apontando para `{APP_URL}/api/stripe/webhook`, com os eventos
-   `checkout.session.completed`, `checkout.session.expired` e
-   `charge.refunded`. O segredo vai em `STRIPE_WEBHOOK_SECRET`.
-5. Em desenvolvimento:
-   `stripe listen --forward-to localhost:3000/api/stripe/webhook`.
-
-A tela `/admin/config` mostra o estado de cada integração.
-
-### Cron obrigatório
-
-```
-GET /api/cron/sincronizar
-Authorization: Bearer $CRON_SECRET
+```bash
+docker build -t hydra --build-arg APP_URL=http://localhost:3000 .
+docker compose -f docker-compose.prod.yml up -d --build   # app + Postgres + cron de referência
 ```
 
-A cada 1–2 minutos. É a rede de segurança do estorno: o polling da tela só
-roda com o cliente olhando, e se ele fecha a aba sem o SMS chegar é o cron
-que devolve o dinheiro. Também libera pedidos presos em `CRIANDO` por mais de
-5 minutos.
+A imagem roda `prisma migrate deploy` antes de subir, como usuário sem
+privilégios, com `HEALTHCHECK` em `/api/health`.
 
-## Telas
+## Rotas
 
-**Público** — `/` vitrine com preços reais, `/entrar`, `/cadastrar`.
+**Público** — `/` landing com vitrine de preços (ISR, 5 min) · `/numero-virtual`
+e `/numero-virtual/[servico]` guias por serviço · `/docs` documentação da API ·
+`/entrar`, `/cadastrar`, `/esqueci-senha`, `/redefinir-senha`, `/verificar-email`.
+SEO: `robots.txt`, `sitemap.xml`, `manifest.webmanifest`, imagem Open Graph,
+JSON-LD e `/llms.txt`.
 
-**Cliente (`/app`)** — visão geral com números ativos e código em destaque ·
-`/app/comprar` catálogo por servidor, com o preço de venda e o saldo na hora
-da compra · `/app/pedidos/[id]` acompanhamento com polling de 4s, contador de
-validade e ações (concluir, cancelar, pedir outro SMS, reportar) ·
-`/app/carteira` recarga via Stripe e extrato completo.
+**Cliente (`/app`)** — visão geral, loja, acompanhamento do pedido com o código
+em tempo real, pedidos, carteira (recarga e extrato), chaves de API, suporte e
+conta.
 
-**Admin (`/admin`)** — receita, margem, crédito em poder dos clientes e saldo
-no fornecedor · `/admin/precos` catálogo completo do fornecedor com custo,
-venda e margem, e o editor de regras · `/admin/pedidos` todos os pedidos com
-custo e margem por linha · `/admin/usuarios/[id]` extrato, ajuste de saldo,
-suspensão e promoção a admin · `/admin/config` markup padrão, limites e
-estado das integrações.
+**Admin (`/admin`)** — métricas (GMV, margem, recargas, sucesso de SMS, funil,
+UTM), pedidos com estorno manual, pagamentos, clientes, preços, suporte,
+auditoria e configuração.
+
+**API** — `/api/v1/*` (chave em `X-Api-Key`, OpenAPI em `/api/v1/openapi.json`),
+`/api/stripe/webhook`, `/api/cron/sincronizar`, `/api/health`.
 
 ## Como o preço funciona
 
@@ -87,99 +91,59 @@ Markup percentual global (padrão 60%) que cada serviço pode sobrescrever:
 
 ```
 PrecoServico[produto, servidor]  →  mais específica ganha
-PrecoServico[produto, null]      →  vale para todos os servidores
+PrecoServico[produto, null]      →  vale para todas as rotas
 (sem regra ativa)                →  o serviço não é vendido
 ```
 
 Cada regra escolhe entre **markup próprio**, **preço fixo** ou **piso de
-preço**. O arredondamento do centavo é sempre para cima: truncar favoreceria o
-cliente em toda venda e, com ticket de centavos, isso come a margem.
-
-Markup percentual é o padrão porque o custo no fornecedor muda ao longo do
-dia. Preço fixo trava a margem e, se o custo subir, você vende no prejuízo —
-o admin mostra um alerta vermelho no topo de `/admin/precos` quando isso
-acontece.
+preço**. O centavo é sempre arredondado para cima.
 
 ## O dinheiro
 
-**Centavos inteiros, nunca float.** Todo valor no banco é `Int`.
-
-**O ledger é a verdade.** `Usuario.saldoCentavos` existe para leitura rápida,
-mas a soma de `Lancamento.centavos` é a fonte. As duas escritas acontecem na
-mesma transação, e `/admin/usuarios/[id]` acusa divergência em vermelho —
-divergir ali significa bug, não dado ruim.
-
-**O saldo não fica negativo.** O débito é um `updateMany` com
-`saldoCentavos: { gte: valor }`: quem decide se há saldo é o banco, não a
-aplicação. Cinco compras simultâneas com saldo para três resultam em três
-aprovadas e duas recusadas (coberto por `npm run test:core`).
-
-**A ordem da compra importa.** Debitamos a carteira **antes** de pedir o
-número ao fornecedor e estornamos se ele falhar. O inverso deixaria a porta
-aberta para entregar número sem cobrar, e número entregue não volta.
-
-**O estorno acontece uma vez só.** `Pedido.estornadoEm` é a trava: o update é
-condicional, então o polling do cliente e o cron podem rodar ao mesmo tempo
-sem creditar em dobro.
-
-**O crédito só vem do webhook.** A página de sucesso não credita nada — o
-cliente pode fechar o browser antes de voltar, e uma URL de retorno é
-falsificável. `EventoStripe` garante idempotência, porque a Stripe reentrega
-eventos.
-
-**Reembolso na Stripe não debita automático.** O pagamento é marcado como
-reembolsado e o ajuste da carteira fica para o admin: o cliente pode já ter
-gastado o saldo, e um débito automático deixaria o saldo negativo.
+- **Centavos inteiros, nunca float.** Todo valor no banco é `Int`.
+- **O ledger é a verdade.** `Usuario.saldoCentavos` é cache de leitura; a soma
+  de `Lancamento.centavos` é a fonte, e as duas escritas acontecem na mesma
+  transação.
+- **O saldo não fica negativo.** O débito é um `updateMany` condicional
+  (`saldoCentavos >= valor`): quem decide é o banco.
+- **Debita antes, estorna se falhar.** O inverso abriria a porta para entregar
+  número sem cobrar. Falhas ambíguas do fornecedor ficam em `CRIANDO` e o cron
+  reconcilia.
+- **Estorno acontece uma vez só** (`Pedido.estornadoEm` como trava
+  condicional), mesmo com polling e cron simultâneos.
+- **Crédito só pelo webhook** da Stripe, idempotente via `EventoStripe`.
+- **Exclusão de conta = anonimização**; o ledger nunca é apagado.
 
 ## Estrutura
 
 ```
 src/
   app/
-    page.tsx               vitrine pública
-    (publico)/             entrar, cadastrar, actions de auth
-    (cliente)/app/         área do cliente
-    (admin)/admin/         área do operador
-    api/
-      app/pedidos/[id]/    polling da tela de acompanhamento
-      stripe/webhook/      única fonte de crédito na carteira
-      cron/sincronizar/    rede de segurança do estorno
-    proxy.ts               porta de entrada (sessão + papel)
-  lib/
-    carteira.ts            ledger: creditar, debitar, conferir
-    pedidos.ts             compra, estorno e sincronização
-    precos.ts              markup, regras e formatação
-    stripe.ts              Checkout e processamento de webhook
-    meusms.ts              cliente do fornecedor
-    dominio.ts             servidores, operadoras, países, status
-    auth.ts / guarda.ts    sessão e autorização
-scripts/teste-saas.ts      teste do núcleo financeiro
-prisma/schema.prisma
+    page.tsx                 landing
+    (marketing)/             guias por serviço (/numero-virtual)
+    (publico)/               entrar, cadastrar, recuperação e verificação
+    (cliente)/app/           área do cliente
+    (admin)/admin/           área do operador
+    docs/                    documentação da API
+    api/v1/                  API pública
+    api/stripe/webhook/      única fonte de crédito na carteira
+    api/cron/sincronizar/    rede de segurança do estorno
+    api/health/              healthcheck (banco + idade do cron)
+    robots.ts sitemap.ts manifest.ts opengraph-image.tsx apple-icon.tsx
+  components/marketing/      header, footer, ícones SVG e dados da landing
+  instrumentation.ts         valida env no boot e loga erros de request
+  proxy.ts                   porta de entrada (sessão + papel)
+  lib/                       pedidos, carteira, preços, stripe, fornecedor, auth, e-mail, logs, alertas...
+prisma/                      schema e migrations
+scripts/                     criar-admin, teste do núcleo, gerador de ícones
+Dockerfile docker-entrypoint.sh docker-compose.prod.yml .github/workflows/ci.yml
 ```
 
 Autorização é refeita em toda página e action (`exigirUsuario`,
 `exigirAdmin`), não só no `proxy.ts`: server actions são alcançáveis por POST
-direto, e o JWT não reflete mudanças de papel ou bloqueio feitas depois que o
-cookie foi emitido.
+direto.
 
-## Testes
+## Fora do escopo deste repositório
 
-```bash
-npm run test:core
-```
-
-23 verificações sobre ledger, concorrência, cálculo de preço, precedência de
-regras e os caminhos de recusa da compra. Não faz compra real no fornecedor.
-
-## O que ainda falta para produção
-
-- **Verificar com a sua adquirente/Stripe se a categoria é aceita.** Número
-  virtual para verificação é alto risco; confirme antes de divulgar.
-- Antifraude próprio: limite por conta nova, bloqueio de e-mail descartável,
-  teto de recarga por dia.
-- E-mail transacional: verificação de conta, recibo de recarga, aviso de
-  código recebido.
-- Recuperação de senha.
-- Termos de uso e política de privacidade.
-- Conciliação periódica entre o saldo no fornecedor e o passivo dos clientes
-  (hoje o admin mostra os dois lado a lado, mas o alerta é manual).
+Textos jurídicos (termos de uso, política de privacidade) e dados da empresa.
+Antes de divulgar, confirme com a Stripe que a categoria do negócio é aceita.

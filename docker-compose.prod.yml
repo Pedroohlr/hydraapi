@@ -1,0 +1,57 @@
+# Referência de produção (app + Postgres) para rodar fora do Easypanel ou
+# testar a imagem localmente:
+#
+#   cp .env.example .env   # preencha
+#   docker compose -f docker-compose.prod.yml up -d --build
+#
+# No Easypanel não use este arquivo: crie o app a partir do Dockerfile e o
+# Postgres como serviço separado (ver DEPLOY.md).
+services:
+  app:
+    build:
+      context: .
+      args:
+        APP_URL: ${APP_URL:-http://localhost:3000}
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql://hydra:${POSTGRES_PASSWORD:-hydra}@db:5432/hydra?schema=public
+      NODE_ENV: production
+    ports:
+      - "3000:3000"
+    depends_on:
+      db:
+        condition: service_healthy
+
+  # Cron de referência: chama o sincronizador a cada 60 s.
+  cron:
+    image: curlimages/curl:8.11.1
+    restart: unless-stopped
+    env_file: .env
+    depends_on:
+      - app
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        while true; do
+          curl -fsS -m 50 -H "Authorization: Bearer $$CRON_SECRET" http://app:3000/api/cron/sincronizar > /dev/null || echo "cron falhou"
+          sleep 60
+        done
+
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: hydra
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-hydra}
+      POSTGRES_DB: hydra
+    volumes:
+      - db-prod:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U hydra -d hydra"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  db-prod:
