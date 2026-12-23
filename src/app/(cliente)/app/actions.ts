@@ -4,24 +4,39 @@ import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
-import { exigirUsuario, contaBloqueada } from "@/lib/guarda";
-import { comprarNumero, acaoNoPedido, sincronizar, type AcaoCliente } from "@/lib/pedidos";
+import { exigirUsuario, pendenciaParaComprar, pendenciaParaRecarga } from "@/lib/guarda";
+import {
+  acaoNoPedido,
+  comprarNumero,
+  cotarNumero,
+  ehAcaoCliente,
+  mensagemPublica,
+  sincronizar,
+  type CodigoErroCompra,
+} from "@/lib/pedidos";
 import { comprarProxyGb } from "@/lib/proxy";
-import { criarSessaoRecarga, stripeConfigurada } from "@/lib/stripe";
-import { CHAVES_CONFIG, lerConfig, lerConfigNumero, formatarCentavos } from "@/lib/precos";
-import { ehServidor } from "@/lib/dominio";
+import { ErroRecarga, criarSessaoRecarga, stripeConfigurada } from "@/lib/stripe";
+import { CHAVES_CONFIG, lerConfig } from "@/lib/precos";
+import { exigirProdutoAtivo, ProdutoIndisponivel, statusDosProdutos, type IdProduto } from "@/lib/produtos";
+import { consumirLimite } from "@/lib/limite-taxa";
+import { log } from "@/lib/log";
+import { paraCentavos } from "@/lib/formato";
+import { CATEGORIAS_SUPORTE, ehServidor, nomeServico, referencia } from "@/lib/dominio";
 import { listarPaisesDoServico } from "@/lib/meusms";
-import { criarChaveApi, revogarChaveApi } from "@/lib/chave-api";
 import { criarTicket, fecharTicket, reabrirTicket, responderTicket } from "@/lib/suporte";
+import { serializarPedido, type PedidoCliente } from "@/components/pedido-cliente";
 
-export type ResultadoCompra = { erro: string } | undefined;
+/* ------------------------------------------------------------- números */
+
+export type ResultadoCompra = { erro: string; codigo?: CodigoErroCompra } | undefined;
 
 const esquemaCompra = z.object({
-  produto: z.string().trim().min(1, "Escolha um serviço."),
-  servidor: z.coerce.number().refine(ehServidor, "Servidor inválido."),
-  pais: z.string().trim().min(1).default("brazil"),
-  operadora: z.string().trim().optional(),
-  ddd: z.coerce.number().int().min(11).max(99).optional(),
+  produto: z.string().trim().min(1, "Escolha um serviço.").max(64),
+  servidor: z.coerce.number().refine(ehServidor, "Escolha uma rota válida."),
+  pais: z.string().trim().min(1).max(40).default("brazil"),
+  operadora: z.string().trim().max(40).optional(),
+  ddd: z.coerce.number().int().min(11, "DDD inválido.").max(99, "DDD inválido.").optional(),
+  precoEsperadoCentavos: z.coerce.number().int().positive().optional(),
 });
 
 export async function comprar(
@@ -29,8 +44,15 @@ export async function comprar(
   formData: FormData,
 ): Promise<ResultadoCompra> {
   const usuario = await exigirUsuario();
-  const bloqueio = contaBloqueada(usuario);
-  if (bloqueio) return { erro: bloqueio };
+  const pendencia = pendenciaParaComprar(usuario);
+  if (pendencia) return { erro: pendencia, codigo: "bloqueado" };
+
+  try {
+    await exigirProdutoAtivo("numeros");
+  } catch (erro) {
+    if (erro instanceof ProdutoIndisponivel) return { erro: erro.message, codigo: "indisponivel" };
+    throw erro;
+  }
 
   const parse = esquemaCompra.safeParse({
     produto: formData.get("produto"),
@@ -38,24 +60,79 @@ export async function comprar(
     pais: formData.get("pais") || "brazil",
     operadora: (formData.get("operadora") as string) || undefined,
     ddd: formData.get("ddd") || undefined,
+    precoEsperadoCentavos: formData.get("precoEsperadoCentavos") || undefined,
   });
-  if (!parse.success) return { erro: parse.error.issues[0]!.message };
+  if (!parse.success) return { erro: parse.error.issues[0]!.message, codigo: "regra" };
 
-  const resultado = await comprarNumero({ usuarioId: usuario.id, ...parse.data });
-  if (!resultado.ok) return { erro: resultado.erro };
+  const resultado = await comprarNumero({ usuarioId: usuario.id, origem: "web", ...parse.data });
+  if (!resultado.ok) return { erro: resultado.erro, codigo: resultado.codigo };
 
   revalidatePath("/app", "layout");
   redirect(`/app/pedidos/${resultado.pedido.id}`);
 }
 
-export type ResultadoAcao = { ok: true } | { ok: false; erro: string };
+export type ResultadoCotacao =
+  | { ok: true; vendaCentavos: number; estoque: number }
+  | { ok: false; erro: string };
 
-export async function executarAcao(pedidoId: string, acao: AcaoCliente): Promise<ResultadoAcao> {
+/** Preço atual para o país escolhido — só o preço de venda sai daqui, nunca o custo. */
+export async function cotar(
+  produto: string,
+  servidor: number,
+  pais?: string,
+): Promise<ResultadoCotacao> {
   const usuario = await exigirUsuario();
+  if (!ehServidor(servidor) || typeof produto !== "string" || produto.length > 64) {
+    return { ok: false, erro: "Opção inválida." };
+  }
+  const limite = await consumirLimite(`cotar:${usuario.id}`, 60, 60_000);
+  if (limite.excedeu) {
+    return { ok: false, erro: "Muitas consultas seguidas. Aguarde alguns segundos." };
+  }
+  try {
+    const cotacao = await cotarNumero(produto, servidor, pais || undefined);
+    if (!cotacao) {
+      return { ok: false, erro: "Este serviço não está disponível para esse país nesta rota." };
+    }
+    return { ok: true, vendaCentavos: cotacao.vendaCentavos, estoque: cotacao.estoque };
+  } catch (erro) {
+    return { ok: false, erro: mensagemPublica(erro) };
+  }
+}
+
+export type ResultadoPaises =
+  | { ok: true; paises: { codigo: string; estoque: number }[] }
+  | { ok: false; erro: string };
+
+/** Países em que o serviço tem número nesta rota (sem preço: ele vem de `cotar`). */
+export async function paisesDisponiveis(
+  produto: string,
+  servidor: number,
+): Promise<ResultadoPaises> {
+  await exigirUsuario();
+  if (!ehServidor(servidor) || typeof produto !== "string" || produto.length > 64) {
+    return { ok: false, erro: "Opção inválida." };
+  }
+  try {
+    const lista = await listarPaisesDoServico(produto, servidor);
+    return {
+      ok: true,
+      paises: lista.map((p) => ({ codigo: p.country.toLowerCase(), estoque: p.count })),
+    };
+  } catch (erro) {
+    return { ok: false, erro: mensagemPublica(erro) };
+  }
+}
+
+export type ResultadoAcao = { ok: true; pedido: PedidoCliente } | { ok: false; erro: string };
+
+export async function executarAcao(pedidoId: string, acao: string): Promise<ResultadoAcao> {
+  const usuario = await exigirUsuario();
+  if (!ehAcaoCliente(acao)) return { ok: false, erro: "Ação inválida." };
 
   // Dono conferido aqui: a action é alcançável por POST direto.
   const pedido = await prisma.pedido.findFirst({
-    where: { id: pedidoId, usuarioId: usuario.id },
+    where: { id: String(pedidoId), usuarioId: usuario.id, tipo: "NUMERO_VIRTUAL" },
   });
   if (!pedido) return { ok: false, erro: "Pedido não encontrado." };
 
@@ -63,33 +140,50 @@ export async function executarAcao(pedidoId: string, acao: AcaoCliente): Promise
   if (!resultado.ok) return { ok: false, erro: resultado.erro };
 
   revalidatePath("/app", "layout");
-  return { ok: true };
+  return { ok: true, pedido: serializarPedido(resultado.pedido) };
 }
 
-/** Sincroniza o pedido do próprio usuário — usada pelo polling da tela. */
+/** Sincroniza o pedido do próprio usuário — usada pela rota de polling. */
 export async function atualizarPedido(pedidoId: string) {
   const usuario = await exigirUsuario();
   const pedido = await prisma.pedido.findFirst({
-    where: { id: pedidoId, usuarioId: usuario.id },
+    where: { id: pedidoId, usuarioId: usuario.id, tipo: "NUMERO_VIRTUAL" },
   });
   if (!pedido) return null;
   return sincronizar(pedido);
 }
 
-export async function paisesDisponiveis(produto: string, servidor: number) {
-  await exigirUsuario();
-  if (!ehServidor(servidor)) return [];
-  try {
-    return await listarPaisesDoServico(produto, servidor);
-  } catch {
-    return [];
+/* ------------------------------------------------------------- em breve */
+
+export type ResultadoInteresse = { ok: true } | { ok: false; erro: string };
+
+const PRODUTOS_VALIDOS: IdProduto[] = ["numeros", "proxies", "contas", "email"];
+
+/** Lista de espera: "Quero ser avisado" de um produto em breve. Idempotente. */
+export async function registrarInteresse(produto: string): Promise<ResultadoInteresse> {
+  const usuario = await exigirUsuario();
+  if (!PRODUTOS_VALIDOS.includes(produto as IdProduto)) {
+    return { ok: false, erro: "Produto inválido." };
   }
+  const status = await statusDosProdutos();
+  if (status[produto as IdProduto] === "ativo") {
+    return { ok: false, erro: "Este produto já está disponível." };
+  }
+  await prisma.interesseProduto.upsert({
+    where: { usuarioId_produto: { usuarioId: usuario.id, produto } },
+    create: { usuarioId: usuario.id, produto },
+    update: {},
+  });
+  revalidatePath(`/app/comprar/${produto}`);
+  return { ok: true };
 }
+
+/* ------------------------------------------------------------- proxies */
 
 export type ResultadoCompraProxy = { erro: string } | undefined;
 
 const esquemaCompraProxy = z.object({
-  gb: z.coerce.number().positive("Escolha uma quantidade de GB."),
+  gb: z.coerce.number().positive("Escolha uma quantidade de GB.").max(1000),
 });
 
 export async function comprarProxy(
@@ -97,8 +191,15 @@ export async function comprarProxy(
   formData: FormData,
 ): Promise<ResultadoCompraProxy> {
   const usuario = await exigirUsuario();
-  const bloqueio = contaBloqueada(usuario);
-  if (bloqueio) return { erro: bloqueio };
+  const pendencia = pendenciaParaComprar(usuario);
+  if (pendencia) return { erro: pendencia };
+
+  try {
+    await exigirProdutoAtivo("proxies");
+  } catch (erro) {
+    if (erro instanceof ProdutoIndisponivel) return { erro: erro.message };
+    throw erro;
+  }
 
   const parse = esquemaCompraProxy.safeParse({ gb: formData.get("gb") });
   if (!parse.success) return { erro: parse.error.issues[0]!.message };
@@ -110,6 +211,8 @@ export async function comprarProxy(
   return undefined;
 }
 
+/* ------------------------------------------------------------- carteira */
+
 export type ResultadoRecarga = { erro: string } | undefined;
 
 export async function recarregar(
@@ -117,33 +220,24 @@ export async function recarregar(
   formData: FormData,
 ): Promise<ResultadoRecarga> {
   const usuario = await exigirUsuario();
-  const bloqueio = contaBloqueada(usuario);
-  if (bloqueio) return { erro: bloqueio };
+  const pendencia = pendenciaParaRecarga(usuario);
+  if (pendencia) return { erro: pendencia };
 
   if (!stripeConfigurada()) {
-    return { erro: "Pagamentos ainda não estão configurados. Fale com o suporte." };
+    return { erro: "A recarga está temporariamente indisponível. Tente mais tarde." };
   }
 
-  const reais = Number(String(formData.get("valor") ?? "").replace(",", "."));
-  if (!Number.isFinite(reais)) return { erro: "Valor inválido." };
-  const centavos = Math.round(reais * 100);
+  const centavos = paraCentavos(String(formData.get("valor") ?? ""));
+  if (centavos === null || centavos <= 0) return { erro: "Digite um valor válido, como 50,00." };
 
-  const [minimo, maximo] = await Promise.all([
-    lerConfigNumero(CHAVES_CONFIG.recargaMinimaCentavos),
-    lerConfigNumero(CHAVES_CONFIG.recargaMaximaCentavos),
-  ]);
-
-  if (centavos < minimo) {
-    return { erro: `A recarga mínima é ${formatarCentavos(minimo)}.` };
+  const limite = await consumirLimite(`recarga:${usuario.id}`, 10, 10 * 60_000);
+  if (limite.excedeu) {
+    return { erro: "Muitas tentativas de recarga seguidas. Aguarde alguns minutos." };
   }
-  if (centavos > maximo) {
-    return { erro: `A recarga máxima é ${formatarCentavos(maximo)}.` };
-  }
-
-  const nomeLoja = await lerConfig(CHAVES_CONFIG.nomeLoja);
 
   let url: string;
   try {
+    const nomeLoja = await lerConfig(CHAVES_CONFIG.nomeLoja);
     const sessao = await criarSessaoRecarga({
       usuarioId: usuario.id,
       email: usuario.email,
@@ -152,47 +246,67 @@ export async function recarregar(
     });
     url = sessao.url;
   } catch (erro) {
-    return {
-      erro: `Não deu para abrir o pagamento: ${
-        erro instanceof Error ? erro.message : "erro inesperado"
-      }`,
-    };
+    if (erro instanceof ErroRecarga) return { erro: erro.message };
+    log.error("recarga_sessao_falhou", {
+      usuarioId: usuario.id,
+      centavos,
+      erro: erro instanceof Error ? erro.message : String(erro),
+    });
+    return { erro: "Não foi possível iniciar o pagamento agora. Tente de novo." };
   }
 
   // redirect precisa ficar fora do try: ele sinaliza por exceção.
   redirect(url);
 }
 
-/* -------------------------------------------------------------------- API */
+export type StatusRecarga = {
+  saldoCentavos: number;
+  pagamento: { status: string; centavos: number } | null;
+};
 
-export type ResultadoChaveApi = { ok: true; chave: string } | { ok: false; erro: string } | undefined;
-
-export async function criarChaveApiAction(
-  _anterior: ResultadoChaveApi,
-  formData: FormData,
-): Promise<ResultadoChaveApi> {
+/**
+ * Usado pelo aviso "pagamento recebido": a Stripe volta para o site antes de o
+ * webhook creditar, então a tela consulta até o pagamento aparecer como pago.
+ */
+export async function consultarRecarga(sessao?: string): Promise<StatusRecarga> {
   const usuario = await exigirUsuario();
-  const nome = String(formData.get("nome") ?? "").trim() || "Chave padrão";
-
-  const { chave } = await criarChaveApi(usuario.id, nome);
-
-  revalidatePath("/app/api");
-  return { ok: true, chave };
+  const pagamento = await prisma.pagamento.findFirst({
+    where: {
+      usuarioId: usuario.id,
+      ...(sessao ? { stripeSessionId: String(sessao).slice(0, 255) } : {}),
+    },
+    orderBy: { criadoEm: "desc" },
+    select: { status: true, centavos: true },
+  });
+  const atual = await prisma.usuario.findUnique({
+    where: { id: usuario.id },
+    select: { saldoCentavos: true },
+  });
+  return { saldoCentavos: atual?.saldoCentavos ?? usuario.saldoCentavos, pagamento };
 }
 
-export async function revogarChaveApiAction(chaveId: string) {
-  const usuario = await exigirUsuario();
-  await revogarChaveApi(usuario.id, chaveId);
-  revalidatePath("/app/api");
-}
+/* ------------------------------------------------------------- suporte */
 
-/* -------------------------------------------------------------------- suporte */
+export type ResultadoTicket = { ok: true } | { ok?: false; erro: string } | undefined;
 
-export type ResultadoTicket = { erro: string } | undefined;
+const LIMITE_ASSUNTO = 120;
+const LIMITE_MENSAGEM = 4000;
 
 const esquemaTicket = z.object({
-  assunto: z.string().trim().min(3, "Diga do que se trata, em poucas palavras."),
-  mensagem: z.string().trim().min(5, "Conta com mais detalhes o que está acontecendo."),
+  categoria: z.enum(CATEGORIAS_SUPORTE.map((c) => c.id) as [string, ...string[]], {
+    error: "Escolha do que se trata.",
+  }),
+  assunto: z
+    .string()
+    .trim()
+    .min(3, "Escreva o assunto em poucas palavras.")
+    .max(80, "O assunto pode ter até 80 caracteres."),
+  mensagem: z
+    .string()
+    .trim()
+    .min(10, "Conte com um pouco mais de detalhe o que aconteceu.")
+    .max(LIMITE_MENSAGEM, `A mensagem pode ter até ${LIMITE_MENSAGEM} caracteres.`),
+  pedidoId: z.string().trim().max(40).optional(),
 });
 
 export async function criarTicketAction(
@@ -202,21 +316,51 @@ export async function criarTicketAction(
   const usuario = await exigirUsuario();
 
   const parse = esquemaTicket.safeParse({
+    categoria: formData.get("categoria"),
     assunto: formData.get("assunto"),
     mensagem: formData.get("mensagem"),
+    pedidoId: (formData.get("pedidoId") as string) || undefined,
   });
   if (!parse.success) return { erro: parse.error.issues[0]!.message };
+  const { categoria, assunto, mensagem, pedidoId } = parse.data;
 
-  const ticket = await criarTicket(usuario.id, parse.data.assunto, parse.data.mensagem);
-  redirect(`/app/suporte/${ticket.id}`);
+  const limite = await consumirLimite(`ticket:${usuario.id}`, 5, 60 * 60_000);
+  if (limite.excedeu) {
+    return {
+      erro: "Você abriu vários chamados em pouco tempo. Responda em um chamado existente ou aguarde um pouco.",
+    };
+  }
+
+  // Sem campo de vínculo no schema: a referência vai no assunto e no texto.
+  let sufixo = "";
+  let contexto = "";
+  if (pedidoId) {
+    const pedido = await prisma.pedido.findFirst({
+      where: { id: pedidoId, usuarioId: usuario.id },
+      select: { id: true, produto: true, telefone: true },
+    });
+    if (!pedido) return { erro: "Pedido não encontrado." };
+    sufixo = ` · pedido ${referencia(pedido.id)}`;
+    contexto = `\n\n— Pedido ${referencia(pedido.id)} (${nomeServico(pedido.produto)}${
+      pedido.telefone ? `, ${pedido.telefone}` : ""
+    }) · id ${pedido.id}`;
+  }
+
+  const rotulo = CATEGORIAS_SUPORTE.find((c) => c.id === categoria)!.rotulo;
+  const assuntoFinal = `[${rotulo}] ${assunto}${sufixo}`.slice(0, LIMITE_ASSUNTO);
+
+  const ticket = await criarTicket(usuario.id, assuntoFinal, mensagem + contexto);
+  revalidatePath("/app/suporte");
+  redirect(`/app/suporte/${ticket.id}?novo=1`);
 }
 
 /** Dono do ticket é checado aqui, não só na tela — a action é alcançável por POST direto. */
-async function exigirDonoDoTicket(ticketId: string) {
+async function ticketDoUsuario(ticketId: string) {
   const usuario = await exigirUsuario();
-  const ticket = await prisma.ticket.findFirst({ where: { id: ticketId, usuarioId: usuario.id } });
-  if (!ticket) throw new Error("Ticket não encontrado.");
-  return ticket;
+  const ticket = await prisma.ticket.findFirst({
+    where: { id: String(ticketId), usuarioId: usuario.id },
+  });
+  return { usuario, ticket };
 }
 
 export async function responderTicketClienteAction(
@@ -224,26 +368,36 @@ export async function responderTicketClienteAction(
   _anterior: ResultadoTicket,
   formData: FormData,
 ): Promise<ResultadoTicket> {
-  await exigirDonoDoTicket(ticketId);
+  const { usuario, ticket } = await ticketDoUsuario(ticketId);
+  if (!ticket) return { erro: "Chamado não encontrado." };
 
   const texto = String(formData.get("texto") ?? "").trim();
   if (texto.length < 2) return { erro: "Escreva sua mensagem." };
+  if (texto.length > LIMITE_MENSAGEM) {
+    return { erro: `A mensagem pode ter até ${LIMITE_MENSAGEM} caracteres.` };
+  }
 
-  await responderTicket(ticketId, texto, false);
-  revalidatePath(`/app/suporte/${ticketId}`);
+  const limite = await consumirLimite(`ticket-resposta:${usuario.id}`, 20, 10 * 60_000);
+  if (limite.excedeu) return { erro: "Muitas mensagens seguidas. Aguarde alguns minutos." };
+
+  await responderTicket(ticket.id, texto, false);
+  revalidatePath(`/app/suporte/${ticket.id}`);
   revalidatePath("/app/suporte");
+  return { ok: true };
 }
 
 export async function fecharTicketClienteAction(ticketId: string) {
-  await exigirDonoDoTicket(ticketId);
-  await fecharTicket(ticketId);
-  revalidatePath(`/app/suporte/${ticketId}`);
+  const { ticket } = await ticketDoUsuario(ticketId);
+  if (!ticket) return;
+  await fecharTicket(ticket.id);
+  revalidatePath(`/app/suporte/${ticket.id}`);
   revalidatePath("/app/suporte");
 }
 
 export async function reabrirTicketClienteAction(ticketId: string) {
-  await exigirDonoDoTicket(ticketId);
-  await reabrirTicket(ticketId);
-  revalidatePath(`/app/suporte/${ticketId}`);
+  const { ticket } = await ticketDoUsuario(ticketId);
+  if (!ticket) return;
+  await reabrirTicket(ticket.id);
+  revalidatePath(`/app/suporte/${ticket.id}`);
   revalidatePath("/app/suporte");
 }

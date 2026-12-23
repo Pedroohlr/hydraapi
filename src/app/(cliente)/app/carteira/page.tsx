@@ -1,172 +1,303 @@
-import { Alert, Card, Chip, Table } from "@heroui/react";
+import NextLink from "next/link";
+import type { Prisma, TipoLancamento } from "@prisma/client";
+import { Alert, Card, Chip } from "@heroui/react";
 import { Icon } from "@iconify/react";
-import { Cabecalho, CartaoMetrica, Vazio } from "@/components/ui";
+import { AbasFiltro, AvisoContaSuspensa, Cabecalho, Paginacao, Vazio } from "@/components/ui";
 import { FormRecarga } from "@/components/form-recarga";
-import { exigirUsuario } from "@/lib/guarda";
+import { AvisoRecarga } from "@/components/aviso-recarga";
+import { exigirUsuario, pendenciaParaRecarga, contaBloqueada } from "@/lib/guarda";
 import { prisma } from "@/lib/prisma";
 import { stripeConfigurada } from "@/lib/stripe";
-import { CHAVES_CONFIG, formatarCentavos, lerConfigNumero } from "@/lib/precos";
-import { formatarDataHora } from "@/lib/dominio";
+import { CHAVES_CONFIG, lerConfigNumero } from "@/lib/precos";
+import { formatarCentavos, formatarDataHora } from "@/lib/formato";
+import { referencia } from "@/lib/dominio";
+import {
+  FILTROS_EXTRATO as FILTROS,
+  ROTULO_LANCAMENTO,
+  STATUS_PAGAMENTO,
+  filtroExtrato,
+  rotuloMetodo,
+  type FiltroExtrato as Filtro,
+} from "@/components/carteira-rotulos";
 
-const ROTULO_TIPO: Record<string, { texto: string; cor: "success" | "danger" | "default" }> = {
-  RECARGA: { texto: "Recarga", cor: "success" },
-  COMPRA: { texto: "Compra", cor: "danger" },
-  ESTORNO: { texto: "Devolução", cor: "success" },
-  AJUSTE: { texto: "Ajuste", cor: "default" },
-  BONUS: { texto: "Bônus", cor: "success" },
-};
 
-export default async function CarteiraPage({
-  searchParams,
-}: {
-  searchParams: Promise<{ recarga?: string }>;
-}) {
+export const metadata = { title: "Carteira" };
+
+const POR_PAGINA = 25;
+
+export default async function CarteiraPage({ searchParams }: PageProps<"/app/carteira">) {
   const usuario = await exigirUsuario();
-  const { recarga } = await searchParams;
+  const sp = await searchParams;
+  const recarga = typeof sp.recarga === "string" ? sp.recarga : null;
+  const sessao = typeof sp.sessao === "string" ? sp.sessao : undefined;
+  const filtro = filtroExtrato(sp.tipo);
+  const paginaPedida = Math.max(1, Math.floor(Number(sp.pagina)) || 1);
 
-  const [lancamentos, minimoCentavos, totalRecargas, totalGasto] = await Promise.all([
-    prisma.lancamento.findMany({
-      where: { usuarioId: usuario.id },
-      orderBy: { criadoEm: "desc" },
-      take: 50,
-    }),
+  const tipos = FILTROS[filtro].tipos;
+  const where: Prisma.LancamentoWhereInput = {
+    usuarioId: usuario.id,
+    ...(tipos ? { tipo: { in: tipos } } : {}),
+  };
+
+  const [total, minimoCentavos, maximoCentavos, somas, pagamentos] = await Promise.all([
+    prisma.lancamento.count({ where }),
     lerConfigNumero(CHAVES_CONFIG.recargaMinimaCentavos),
-    prisma.lancamento.aggregate({
-      where: { usuarioId: usuario.id, tipo: { in: ["RECARGA", "BONUS"] } },
+    lerConfigNumero(CHAVES_CONFIG.recargaMaximaCentavos),
+    prisma.lancamento.groupBy({
+      by: ["tipo"],
+      where: { usuarioId: usuario.id },
       _sum: { centavos: true },
     }),
-    prisma.lancamento.aggregate({
-      where: { usuarioId: usuario.id, tipo: "COMPRA" },
-      _sum: { centavos: true },
+    prisma.pagamento.findMany({
+      where: { usuarioId: usuario.id, status: { not: "EXPIRADO" } },
+      orderBy: { criadoEm: "desc" },
+      take: 5,
+      select: { id: true, centavos: true, status: true, metodo: true, criadoEm: true, pagoEm: true },
     }),
   ]);
 
-  // COMPRA é negativo no ledger; o estorno já entra como crédito à parte.
-  const gasto = Math.abs(totalGasto._sum.centavos ?? 0);
+  const totalPaginas = Math.max(1, Math.ceil(total / POR_PAGINA));
+  const pagina = Math.min(paginaPedida, totalPaginas);
+  const lancamentos = await prisma.lancamento.findMany({
+    where,
+    orderBy: { criadoEm: "desc" },
+    skip: (pagina - 1) * POR_PAGINA,
+    take: POR_PAGINA,
+  });
+
+  const soma = (t: TipoLancamento) => somas.find((s) => s.tipo === t)?._sum.centavos ?? 0;
+  const totalRecarregado = soma("RECARGA");
+  // COMPRA é negativo no ledger e ESTORNO positivo: gasto líquido = compras − devoluções.
+  const gastoLiquido = Math.max(0, -soma("COMPRA") - soma("ESTORNO"));
+  const totalDevolvido = soma("ESTORNO");
+
+  const pendencia = pendenciaParaRecarga(usuario);
+  const bloqueio = contaBloqueada(usuario);
+
+  const href = (f: Filtro, p = 1) => {
+    const q = new URLSearchParams();
+    if (f !== "todos") q.set("tipo", f);
+    if (p > 1) q.set("pagina", String(p));
+    const s = q.toString();
+    return s ? `/app/carteira?${s}#extrato` : "/app/carteira#extrato";
+  };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 sm:space-y-8">
       <Cabecalho
         titulo="Carteira"
         descricao="Seu saldo, as recargas e tudo que foi gasto ou devolvido."
       />
 
       {recarga === "ok" && (
-        <Alert status="success">
-          <Alert.Indicator />
-          <Alert.Content>
-            <Alert.Title>Pagamento recebido</Alert.Title>
-            <Alert.Description>
-              O crédito aparece em segundos, assim que a Stripe confirma. Se o saldo abaixo ainda
-              não mudou, recarregue a página.
-            </Alert.Description>
-          </Alert.Content>
-        </Alert>
+        <AvisoRecarga sessao={sessao} saldoInicialCentavos={usuario.saldoCentavos} />
       )}
-
       {recarga === "cancelada" && (
-        <Alert status="warning">
+        <Alert status="default">
           <Alert.Indicator />
           <Alert.Content>
-            <Alert.Description>
-              Pagamento cancelado — nada foi cobrado.
-            </Alert.Description>
+            <Alert.Title>Pagamento não concluído</Alert.Title>
+            <Alert.Description>Nada foi cobrado. Você pode tentar de novo quando quiser.</Alert.Description>
           </Alert.Content>
         </Alert>
       )}
+      {bloqueio && <AvisoContaSuspensa motivo={bloqueio} />}
 
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-        <CartaoMetrica
-          icone="lucide:wallet"
-          titulo="Saldo disponível"
-          valor={formatarCentavos(usuario.saldoCentavos)}
-        />
-        <CartaoMetrica
-          icone="lucide:arrow-down-to-line"
-          titulo="Total recarregado"
-          valor={formatarCentavos(totalRecargas._sum.centavos ?? 0)}
-        />
-        <CartaoMetrica
-          icone="lucide:receipt"
-          titulo="Total gasto"
-          valor={formatarCentavos(gasto)}
-          detalhe="Já descontadas as devoluções"
-        />
+      <div className="grid lg:grid-cols-[minmax(0,1fr)_minmax(0,1.3fr)] gap-4 sm:gap-6 items-start">
+        {/* Saldo */}
+        <Card className="p-5 sm:p-6 space-y-5 relative overflow-hidden">
+          <div
+            aria-hidden
+            className="pointer-events-none absolute -right-16 -top-16 size-48 rounded-full bg-accent/10 blur-3xl"
+          />
+          <div className="relative">
+            <p className="text-muted text-sm flex items-center gap-1.5">
+              <Icon icon="lucide:wallet" className="size-4" aria-hidden />
+              Saldo disponível
+            </p>
+            <p className="mono text-4xl sm:text-5xl font-semibold tracking-tight mt-1">
+              {formatarCentavos(usuario.saldoCentavos)}
+            </p>
+          </div>
+          <dl className="relative grid grid-cols-3 gap-3 text-sm">
+            <div>
+              <dt className="text-muted text-xs">Recarregado</dt>
+              <dd className="mono">{formatarCentavos(totalRecarregado)}</dd>
+            </div>
+            <div>
+              <dt className="text-muted text-xs">Gasto</dt>
+              <dd className="mono">{formatarCentavos(gastoLiquido)}</dd>
+            </div>
+            <div>
+              <dt className="text-muted text-xs">Devolvido</dt>
+              <dd className="mono text-success">{formatarCentavos(totalDevolvido)}</dd>
+            </div>
+          </dl>
+          <p className="relative text-muted text-xs flex items-start gap-2">
+            <Icon icon="lucide:shield-check" className="size-4 shrink-0" aria-hidden />
+            Você só paga pelos números que recebem SMS. Se o código não chegar, o valor volta
+            sozinho e aparece aqui como devolução.
+          </p>
+        </Card>
+
+        {/* Recarga */}
+        <Card className="p-5 sm:p-6 space-y-4">
+          <div>
+            <h2 className="font-semibold">Adicionar saldo</h2>
+            <p className="text-muted text-sm">
+              Pix ou cartão · de {formatarCentavos(minimoCentavos)}
+              {maximoCentavos > 0 ? ` até ${formatarCentavos(maximoCentavos)}` : ""} por recarga
+            </p>
+          </div>
+          <FormRecarga
+            minimoCentavos={minimoCentavos}
+            maximoCentavos={maximoCentavos}
+            disponivel={stripeConfigurada()}
+            pendencia={pendencia}
+          />
+        </Card>
       </div>
 
-      <Card className="p-6 space-y-4">
-        <div>
-          <p className="font-medium text-sm">Adicionar saldo</p>
-          <p className="text-muted text-sm">
-            Mínimo de {formatarCentavos(minimoCentavos)} por recarga.
-          </p>
-        </div>
-        <FormRecarga minimoCentavos={minimoCentavos} disponivel={stripeConfigurada()} />
-      </Card>
+      {pagamentos.length > 0 && (
+        <section className="space-y-3" aria-labelledby="titulo-recargas">
+          <h2 id="titulo-recargas" className="font-semibold">
+            Últimas recargas
+          </h2>
+          <Card className="p-0 overflow-hidden">
+            <ul className="divide-y divide-separator">
+              {pagamentos.map((p) => {
+                const st = STATUS_PAGAMENTO[p.status] ?? { texto: p.status, cor: "default" as const };
+                const metodo = rotuloMetodo(p.metodo);
+                return (
+                  <li key={p.id} className="flex items-center gap-3 px-4 py-3">
+                    <div className="size-9 rounded-lg bg-surface-secondary flex items-center justify-center shrink-0">
+                      <Icon icon="lucide:credit-card" className="size-4" aria-hidden />
+                    </div>
+                    <div className="flex-1 min-w-0">
+                      <p className="mono text-sm font-medium">{formatarCentavos(p.centavos)}</p>
+                      <p className="text-muted text-xs truncate">
+                        {formatarDataHora(p.pagoEm ?? p.criadoEm)}
+                        {metodo ? ` · ${metodo}` : ""}
+                      </p>
+                    </div>
+                    <Chip size="sm" variant="soft" color={st.cor}>
+                      {st.texto}
+                    </Chip>
+                    {p.status === "PAGO" || p.status === "REEMBOLSADO" ? (
+                      <NextLink
+                        href={`/app/carteira/recibo/${p.id}`}
+                        className="button button--ghost button--sm"
+                        aria-label={`Recibo da recarga de ${formatarCentavos(p.centavos)}`}
+                      >
+                        <Icon icon="lucide:receipt" className="size-4" aria-hidden />
+                        <span className="hidden sm:inline">Recibo</span>
+                      </NextLink>
+                    ) : null}
+                  </li>
+                );
+              })}
+            </ul>
+          </Card>
+        </section>
+      )}
 
-      <section className="space-y-3">
-        <h2 className="font-medium text-sm">Extrato</h2>
+      <section id="extrato" className="space-y-3 scroll-mt-20" aria-labelledby="titulo-extrato">
+        <div className="flex items-center justify-between gap-3">
+          <h2 id="titulo-extrato" className="font-semibold">
+            Extrato
+          </h2>
+          {total > 0 && (
+            <a
+              href={`/app/carteira/extrato.csv${filtro !== "todos" ? `?tipo=${filtro}` : ""}`}
+              className="button button--secondary button--sm"
+              download
+            >
+              <Icon icon="lucide:download" className="size-4" aria-hidden />
+              Exportar CSV
+            </a>
+          )}
+        </div>
+
+        <AbasFiltro
+          rotulo="Filtrar extrato"
+          ativo={filtro}
+          itens={(Object.keys(FILTROS) as Filtro[]).map((f) => ({
+            id: f,
+            rotulo: FILTROS[f].rotulo,
+            href: href(f),
+          }))}
+        />
+
         {lancamentos.length === 0 ? (
-          <Card className="p-4">
-            <Vazio icone="lucide:scroll-text" texto="Nenhuma movimentação ainda." />
+          <Card className="p-2">
+            <Vazio
+              icone="lucide:scroll-text"
+              texto={
+                filtro === "todos"
+                  ? "Nenhuma movimentação ainda. Sua primeira recarga aparece aqui."
+                  : "Nenhuma movimentação deste tipo."
+              }
+            />
           </Card>
         ) : (
-          <Card className="p-4">
-            <Table>
-              <Table.ScrollContainer>
-                <Table.Content aria-label="Extrato da carteira">
-                  <Table.Header>
-                    <Table.Column isRowHeader>Quando</Table.Column>
-                    <Table.Column>Tipo</Table.Column>
-                    <Table.Column>Descrição</Table.Column>
-                    <Table.Column>Valor</Table.Column>
-                    <Table.Column>Saldo depois</Table.Column>
-                  </Table.Header>
-                  <Table.Body>
-                    {lancamentos.map((l) => {
-                      const tipo = ROTULO_TIPO[l.tipo] ?? { texto: l.tipo, cor: "default" as const };
-                      const credito = l.centavos > 0;
-                      return (
-                        <Table.Row key={l.id}>
-                          <Table.Cell className="text-xs text-muted whitespace-nowrap">
-                            {formatarDataHora(l.criadoEm.toISOString())}
-                          </Table.Cell>
-                          <Table.Cell>
-                            <Chip size="sm" color={tipo.cor} variant="soft">
-                              {tipo.texto}
-                            </Chip>
-                          </Table.Cell>
-                          <Table.Cell className="text-sm">{l.descricao}</Table.Cell>
-                          <Table.Cell
-                            className={`mono text-sm whitespace-nowrap ${
-                              credito ? "text-success" : ""
-                            }`}
-                          >
-                            {credito ? "+" : "−"}
-                            {formatarCentavos(Math.abs(l.centavos))}
-                          </Table.Cell>
-                          <Table.Cell className="mono text-xs text-muted whitespace-nowrap">
-                            {formatarCentavos(l.saldoDepoisCentavos)}
-                          </Table.Cell>
-                        </Table.Row>
-                      );
-                    })}
-                  </Table.Body>
-                </Table.Content>
-              </Table.ScrollContainer>
-            </Table>
+          <Card className="p-0 overflow-hidden">
+            <ul className="divide-y divide-separator">
+              {lancamentos.map((l) => {
+                const tipo = ROTULO_LANCAMENTO[l.tipo];
+                const credito = l.centavos > 0;
+                const destino = l.pedidoId
+                  ? `/app/pedidos/${l.pedidoId}`
+                  : l.pagamentoId && l.tipo === "RECARGA"
+                    ? `/app/carteira/recibo/${l.pagamentoId}`
+                    : null;
+                const conteudo = (
+                  <>
+                    <div className="size-9 rounded-lg bg-surface-secondary flex items-center justify-center shrink-0">
+                      <Icon icon={tipo.icone} className={`size-4 ${credito ? "text-success" : ""}`} aria-hidden />
+                    </div>
+                    <div className="flex-1 min-w-0">
+                      <p className="text-sm truncate">{l.descricao}</p>
+                      <p className="text-muted text-xs">
+                        {tipo.texto} · {formatarDataHora(l.criadoEm)}
+                        {l.pedidoId ? ` · pedido ${referencia(l.pedidoId)}` : ""}
+                      </p>
+                    </div>
+                    <div className="text-right shrink-0">
+                      <p className={`mono text-sm font-medium ${credito ? "text-success" : ""}`}>
+                        {credito ? "+" : "−"}
+                        {formatarCentavos(Math.abs(l.centavos))}
+                      </p>
+                      <p className="mono text-xs text-muted">saldo {formatarCentavos(l.saldoDepoisCentavos)}</p>
+                    </div>
+                  </>
+                );
+                return (
+                  <li key={l.id}>
+                    {destino ? (
+                      <NextLink
+                        href={destino}
+                        className="flex items-center gap-3 px-4 py-3 hover:bg-surface-secondary/60 transition-colors"
+                      >
+                        {conteudo}
+                      </NextLink>
+                    ) : (
+                      <div className="flex items-center gap-3 px-4 py-3">{conteudo}</div>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
           </Card>
         )}
-      </section>
 
-      <Card className="p-4 flex items-start gap-3">
-        <Icon icon="lucide:shield-check" className="size-5 text-muted shrink-0 mt-0.5" />
-        <p className="text-muted text-sm">
-          Você só paga pelos números que recebem SMS. Quando o código não chega — por expiração,
-          cancelamento ou número bloqueado — o valor volta sozinho para o seu saldo e aparece aqui
-          como devolução.
-        </p>
-      </Card>
+        <Paginacao
+          pagina={pagina}
+          totalPaginas={totalPaginas}
+          total={total}
+          rotuloItens={total === 1 ? "movimentação" : "movimentações"}
+          hrefPagina={(p) => href(filtro, p)}
+        />
+      </section>
     </div>
   );
 }

@@ -1,20 +1,9 @@
-import { Card } from "@heroui/react";
-import { Cabecalho, Vazio } from "@/components/ui";
+import { EmBreve } from "@/components/em-breve";
+import { exigirUsuario } from "@/lib/guarda";
 
-export default function ComprarEmailPage() {
-  return (
-    <div className="space-y-6">
-      <Cabecalho
-        titulo="E-mail temporário"
-        descricao="Caixa descartável pra receber verificação, em domínio nosso — não é revenda de terceiro."
-      />
+export const metadata = { title: "E-mail temporário — em breve" };
 
-      <Card className="p-4">
-        <Vazio
-          icone="lucide:mail"
-          texto="Infraestrutura própria em preparação: domínios e recebimento ainda estão subindo."
-        />
-      </Card>
-    </div>
-  );
+export default async function ComprarEmailPage() {
+  const usuario = await exigirUsuario();
+  return <EmBreve produto="email" usuarioId={usuario.id} />;
 }

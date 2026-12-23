@@ -1,39 +1,26 @@
-import { redirect } from "next/navigation";
-import { Alert, Card, Chip } from "@heroui/react";
-import { Icon } from "@iconify/react";
-import { Cabecalho } from "@/components/ui";
-import { exigirUsuario, contaBloqueada } from "@/lib/guarda";
-import { prisma } from "@/lib/prisma";
-import {
-  precoProxyPorGb,
-  FORNECEDOR_WEBSHARE,
-  PROXY_LOJA_ATIVA,
-  type DetalhesFornecedor,
-} from "@/lib/proxy";
-import { webshareConfigurado, obterSubUsuario, type EstatisticasSubUsuario } from "@/lib/webshare";
-import { formatarCentavos } from "@/lib/precos";
+import { Alert, Card } from "@heroui/react";
+import { AvisoContaSuspensa, Cabecalho } from "@/components/ui";
+import { EmBreve } from "@/components/em-breve";
 import { FormCompraProxy } from "@/components/form-compra-proxy";
 import { CredencialProxy } from "@/components/credencial-proxy";
+import { exigirUsuario, pendenciaParaComprar } from "@/lib/guarda";
+import { produtoAtivo } from "@/lib/produtos";
+import { prisma } from "@/lib/prisma";
+import { precoProxyPorGb, FORNECEDOR_WEBSHARE, type DetalhesFornecedor } from "@/lib/proxy";
+import { webshareConfigurado, obterSubUsuario, type EstatisticasSubUsuario } from "@/lib/webshare";
+import { formatarCentavos } from "@/lib/formato";
 
-const EM_BREVE = [
-  {
-    icone: "lucide:server",
-    titulo: "Datacenter",
-    resumo: "IP fixo, lote mensal (ex.: 100 IPs com banda inclusa) — modelo diferente do GB avulso.",
-  },
-  {
-    icone: "lucide:pin",
-    titulo: "Residencial fixo",
-    resumo: "Mesmo IP sempre, também por lote mensal — bom pra manter sessão/login logado.",
-  },
-] as const;
+export const metadata = { title: "Proxies" };
 
 export default async function ComprarProxiesPage() {
-  if (!PROXY_LOJA_ATIVA) redirect("/app/comprar/numeros");
-
   const usuario = await exigirUsuario();
-  const bloqueio = contaBloqueada(usuario);
 
+  // Enquanto o produto não estiver ativo, a aba é só lista de espera.
+  if (!(await produtoAtivo("proxies"))) {
+    return <EmBreve produto="proxies" usuarioId={usuario.id} />;
+  }
+
+  const bloqueio = pendenciaParaComprar(usuario);
   const [preco, contaFornecedor] = await Promise.all([
     precoProxyPorGb(),
     prisma.usuarioFornecedor.findUnique({
@@ -41,11 +28,11 @@ export default async function ComprarProxiesPage() {
     }),
   ]);
 
-  const disponivel = preco !== null && webshareConfigurado();
+  if (preco === null || !webshareConfigurado()) {
+    return <EmBreve produto="proxies" usuarioId={usuario.id} />;
+  }
 
-  // Estatísticas são buscadas ao vivo — não ficam em cache, porque mudam o
-  // tempo todo. Se o fornecedor falhar na hora de montar a página, a
-  // credencial (que não muda) ainda aparece, só sem os números de uso.
+  // Uso ao vivo; se a consulta falhar, a credencial (que não muda) aparece sem os números.
   let stats: EstatisticasSubUsuario | null = null;
   let proxyLimitGb = 0;
   if (contaFornecedor) {
@@ -56,7 +43,7 @@ export default async function ComprarProxiesPage() {
       stats = subUsuario.aggregate_stats;
       proxyLimitGb = subUsuario.proxy_limit;
     } catch {
-      // Mantém o limite em cache e segue sem stats.
+      // segue sem estatísticas
     }
   }
 
@@ -64,73 +51,42 @@ export default async function ComprarProxiesPage() {
     <div className="space-y-6">
       <Cabecalho
         titulo="Proxies"
-        descricao="Residencial rotativo por GB — mesmo saldo que você já usa pros números."
+        descricao="Residencial rotativo por GB, com o mesmo saldo que você usa para os números."
       />
 
-      {bloqueio && (
-        <Alert status="danger">
-          <Alert.Indicator />
-          <Alert.Content>
-            <Alert.Title>Conta suspensa</Alert.Title>
-            <Alert.Description>{bloqueio}</Alert.Description>
-          </Alert.Content>
-        </Alert>
-      )}
+      {bloqueio && <AvisoContaSuspensa motivo={bloqueio} />}
 
-      {!disponivel ? (
-        <Alert status="accent">
-          <Alert.Indicator />
-          <Alert.Content>
-            <Alert.Title>Em integração</Alert.Title>
-            <Alert.Description>
-              Ainda estamos terminando a configuração do fornecedor de proxy. Essa aba abre pra
-              compra assim que terminar.
-            </Alert.Description>
-          </Alert.Content>
-        </Alert>
-      ) : (
-        <div className="grid lg:grid-cols-2 gap-4 items-start">
-          {contaFornecedor && (
-            <CredencialProxy
-              detalhes={contaFornecedor.detalhes as unknown as DetalhesFornecedor}
-              stats={stats}
-              proxyLimitGb={proxyLimitGb}
+      <div className="grid lg:grid-cols-2 gap-4 items-start">
+        {contaFornecedor && (
+          <CredencialProxy
+            detalhes={contaFornecedor.detalhes as unknown as DetalhesFornecedor}
+            stats={stats}
+            proxyLimitGb={proxyLimitGb}
+          />
+        )}
+
+        {bloqueio ? (
+          <Alert>
+            <Alert.Indicator />
+            <Alert.Content>
+              <Alert.Description>Compras indisponíveis enquanto a conta estiver suspensa.</Alert.Description>
+            </Alert.Content>
+          </Alert>
+        ) : (
+          <Card className="p-5 space-y-4">
+            <div>
+              <p className="font-medium text-sm">
+                {contaFornecedor ? "Adicionar mais GB" : "Residencial rotativo"}
+              </p>
+              <p className="text-muted text-sm">{formatarCentavos(preco.vendaCentavos)} por GB.</p>
+            </div>
+            <FormCompraProxy
+              precoPorGbCentavos={preco.vendaCentavos}
+              saldoCentavos={usuario.saldoCentavos}
+              jaTemConta={contaFornecedor !== null}
             />
-          )}
-
-          {!bloqueio && (
-            <Card className="p-5 space-y-4">
-              <div>
-                <p className="font-medium text-sm">
-                  {contaFornecedor ? "Adicionar mais GB" : "Residencial rotativo"}
-                </p>
-                <p className="text-muted text-sm">{formatarCentavos(preco.vendaCentavos)} por GB.</p>
-              </div>
-              <FormCompraProxy
-                precoPorGbCentavos={preco.vendaCentavos}
-                saldoCentavos={usuario.saldoCentavos}
-                jaTemConta={contaFornecedor !== null}
-              />
-            </Card>
-          )}
-        </div>
-      )}
-
-      <div className="grid sm:grid-cols-2 gap-4">
-        {EM_BREVE.map((categoria) => (
-          <Card key={categoria.titulo} className="p-5 flex flex-col gap-3">
-            <div className="size-10 rounded-lg bg-surface-secondary flex items-center justify-center shrink-0">
-              <Icon icon={categoria.icone} className="size-5 text-accent" />
-            </div>
-            <div className="space-y-1 flex-1">
-              <p className="font-medium text-sm">{categoria.titulo}</p>
-              <p className="text-muted text-sm">{categoria.resumo}</p>
-            </div>
-            <Chip size="sm" variant="soft" className="self-start">
-              Em breve
-            </Chip>
           </Card>
-        ))}
+        )}
       </div>
     </div>
   );

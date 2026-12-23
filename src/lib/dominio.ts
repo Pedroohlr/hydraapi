@@ -1,8 +1,10 @@
 /**
- * Constantes do domínio meusms.com, extraídas da documentação da API
- * (versão de 16/10/2026). Tudo aqui é estático: a API não expõe endpoint
- * pra descobrir operadoras ou quais países um serviço aceita, então as
- * regras ficam espelhadas aqui pra UI poder validar antes de gastar saldo.
+ * Constantes do domínio de números virtuais. Tudo aqui é estático e seguro
+ * para componentes client: rótulos comerciais, regras de cada rota (espelhadas
+ * da integração para a UI validar antes de gastar saldo) e textos de status.
+ *
+ * Internamente as rotas continuam numeradas 1/2/3 (é o que a API pública e o
+ * banco guardam); o cliente só vê o rótulo comercial.
  */
 
 export const SERVIDORES = [1, 2, 3] as const;
@@ -15,12 +17,15 @@ export function ehServidor(valor: unknown): valor is Servidor {
 export const INFO_SERVIDOR: Record<
   Servidor,
   {
+    /** Nome comercial mostrado ao cliente. Feminino: "a Rota Global". */
     rotulo: string;
+    /** Uma linha: para que serve esta rota. */
     resumo: string;
+    icone: string;
     /** Serviços que aceitam escolha de operadora. `"*"` = todos. */
     operadoraEm: "*" | string[];
     operadoras: string[];
-    /** Rótulo do campo de operadora — no Servidor 2 são "linhas", não operadoras. */
+    /** Rótulo do campo de operadora — na Rota Expressa são "linhas". */
     rotuloOperadora: string;
     permiteDdd: boolean;
     /** Cancelamento liberado só depois desse tempo (ms) a partir da compra. */
@@ -29,8 +34,9 @@ export const INFO_SERVIDOR: Record<
   }
 > = {
   1: {
-    rotulo: "Servidor 1",
-    resumo: "Padrão. Brasil + países extras. Cancelamento a partir de ~2 min.",
+    rotulo: "Rota Global",
+    resumo: "Brasil e outros países, com boa disponibilidade no dia a dia.",
+    icone: "lucide:globe",
     operadoraEm: ["whatsapp"],
     operadoras: ["tim", "surf", "links_field", "algartelecom"],
     rotuloOperadora: "Operadora",
@@ -39,8 +45,9 @@ export const INFO_SERVIDOR: Record<
     permiteReuso: false,
   },
   2: {
-    rotulo: "Servidor 2",
-    resumo: "Brasil + mais países que o 1. Cancelamento imediato.",
+    rotulo: "Rota Expressa",
+    resumo: "Mais países disponíveis e cancelamento imediato.",
+    icone: "lucide:zap",
     operadoraEm: ["whatsapp"],
     operadoras: ["virtual66", "virtual51"],
     rotuloOperadora: "Linha",
@@ -49,8 +56,9 @@ export const INFO_SERVIDOR: Record<
     permiteReuso: false,
   },
   3: {
-    rotulo: "Servidor 3",
-    resumo: "Só Brasil, mas escolhe operadora e DDD. Permite reusar o número.",
+    rotulo: "Rota Brasil",
+    resumo: "Números brasileiros com escolha de operadora e DDD.",
+    icone: "lucide:map-pin",
     operadoraEm: "*",
     operadoras: ["claro", "oi", "tim", "vivo", "nlt"],
     rotuloOperadora: "Operadora",
@@ -60,10 +68,34 @@ export const INFO_SERVIDOR: Record<
   },
 };
 
-/** O DDD, no Servidor 3, encarece o número em 30%. */
+/** Nome comercial da rota; aceita qualquer valor (pedido antigo, null). */
+export function rotuloServidor(servidor: number | null | undefined): string {
+  return ehServidor(servidor) ? INFO_SERVIDOR[servidor].rotulo : "—";
+}
+
+/** Rótulo amigável das operadoras/linhas (o valor guardado é o identificador técnico). */
+export const ROTULO_OPERADORA: Record<string, string> = {
+  tim: "TIM",
+  surf: "Surf Telecom",
+  links_field: "Links Field",
+  algartelecom: "Algar Telecom",
+  virtual66: "Linha A",
+  virtual51: "Linha B",
+  claro: "Claro",
+  oi: "Oi",
+  vivo: "Vivo",
+  nlt: "NLT",
+};
+
+export function rotuloOperadora(operadora: string | null | undefined): string {
+  if (!operadora) return "Automática";
+  return ROTULO_OPERADORA[operadora] ?? operadora.replace(/[_-]+/g, " ").toUpperCase();
+}
+
+/** O DDD, na Rota Brasil, encarece o número em 30%. */
 export const ACRESCIMO_DDD = 0.3;
 
-/** Validade aproximada de um número, segundo a documentação. */
+/** Validade aproximada de um número, quando o pedido não traz a própria. */
 export const VALIDADE_NUMERO_MS = 20 * 60 * 1000;
 
 export function aceitaOperadora(servidor: Servidor, produto: string): boolean {
@@ -72,7 +104,7 @@ export function aceitaOperadora(servidor: Servidor, produto: string): boolean {
 }
 
 export type Pais = {
-  /** Valor aceito no campo `country` da API REST. */
+  /** Identificador do país usado na integração (ex.: "brazil"). */
   codigo: string;
   nome: string;
   bandeira: string;
@@ -350,7 +382,7 @@ export function infoStatus(status: string) {
 
 /**
  * Um pedido só está "em andamento" enquanto PENDING/RECEIVED. Atenção:
- * RECEIVED não quer dizer que o SMS chegou — em alguns servidores o número
+ * RECEIVED não quer dizer que o SMS chegou — em algumas rotas o número
  * já nasce assim. Quem decide isso é `messages.length`.
  */
 export function pedidoEmAndamento(status: string): boolean {
@@ -378,8 +410,8 @@ export function formatarQuantidade(n: number): string {
 export { formatarDataHora } from "./formato";
 
 /**
- * Rótulos dos status locais do SaaS (enum `StatusPedido` do Prisma). Os do
- * fornecedor ficam em INFO_STATUS, acima — estes são o que o cliente vê.
+ * Rótulos dos status locais (enum `StatusPedido` do Prisma) — o que o
+ * cliente vê. INFO_STATUS, acima, são os status crus da integração.
  */
 export const INFO_STATUS_LOCAL: Record<
   string,
@@ -391,7 +423,7 @@ export const INFO_STATUS_LOCAL: Record<
   CONCLUIDO: { rotulo: "Concluído", cor: "success", icone: "lucide:check" },
   CANCELADO: { rotulo: "Cancelado", cor: "default", icone: "lucide:x" },
   EXPIRADO: { rotulo: "Expirado", cor: "default", icone: "lucide:clock-alert" },
-  REPORTADO: { rotulo: "Reportado", cor: "danger", icone: "lucide:ban" },
+  REPORTADO: { rotulo: "Recusado pelo app", cor: "danger", icone: "lucide:ban" },
   FALHOU: { rotulo: "Não concluído", cor: "default", icone: "lucide:circle-slash" },
 };
 
@@ -405,10 +437,102 @@ export function infoStatusLocal(status: string) {
   );
 }
 
+/** Pedido que ainda pode receber SMS (espelho client-safe de `pedidoAtivo`). */
+export function pedidoAtivoLocal(status: string): boolean {
+  return status === "AGUARDANDO" || status === "RECEBIDO";
+}
+
+/** Ainda em andamento do ponto de vista do cliente (inclui a reserva). */
+export function pedidoEmCurso(status: string): boolean {
+  return status === "CRIANDO" || pedidoAtivoLocal(status);
+}
+
+/** Referência curta e estável do pedido/ticket, como o cliente vê: "#a1b2c3d4". */
+export function referencia(id: string): string {
+  return `#${id.slice(-8)}`;
+}
+
 /**
- * As abas da loja. Cada produto é um fornecedor diferente por trás, mas pro
- * cliente é a mesma chave e o mesmo saldo — é esse o diferencial. `disponivel:
- * false` ainda tem página própria (com o que está vindo), só não compra.
+ * Por que o valor voltou, em linguagem de cliente. A chave é
+ * `Pedido.motivoEstorno`; o status do pedido continua sendo o real.
+ */
+export const TEXTO_DEVOLUCAO: Record<string, string> = {
+  fornecedor_falhou: "Não conseguimos reservar o número agora.",
+  preso_criando: "A reserva do número não foi concluída.",
+  sem_sms: "O SMS não chegou dentro da validade do número.",
+  expirado: "O número expirou sem receber SMS.",
+  cancelado: "Você cancelou o pedido antes de o SMS chegar.",
+  reportado: "O aplicativo recusou o número e ele foi devolvido.",
+  nao_encontrado: "Não foi possível confirmar este pedido.",
+  manual: "Nossa equipe revisou o pedido e devolveu o valor.",
+};
+
+export function textoDevolucao(motivo: string | null | undefined): string {
+  return (motivo && TEXTO_DEVOLUCAO[motivo]) || "O valor do pedido foi devolvido.";
+}
+
+/** Título e explicação do estado de um pedido, para a tela de acompanhamento. */
+export function descreverPedido(p: {
+  status: string;
+  recebeuSms: boolean;
+  estornado: boolean;
+  motivoEstorno: string | null;
+}): { titulo: string; texto: string } {
+  if (p.estornado) {
+    return {
+      titulo: "Valor devolvido",
+      texto: `${textoDevolucao(p.motivoEstorno)} O valor voltou para o seu saldo.`,
+    };
+  }
+  switch (p.status) {
+    case "CRIANDO":
+      return { titulo: "Reservando seu número…", texto: "Leva só alguns segundos." };
+    case "AGUARDANDO":
+      return {
+        titulo: "Aguardando o SMS",
+        texto: "Informe o número no aplicativo e peça o código. Ele aparece aqui sozinho.",
+      };
+    case "RECEBIDO":
+      return {
+        titulo: "Código recebido",
+        texto: "Use o código no aplicativo. Se precisar, peça outro SMS sem custo.",
+      };
+    case "CONCLUIDO":
+      return { titulo: "Pedido concluído", texto: "Tudo certo com este número." };
+    case "CANCELADO":
+      return { titulo: "Pedido cancelado", texto: "Este número foi devolvido." };
+    case "EXPIRADO":
+      return p.recebeuSms
+        ? { titulo: "Número expirado", texto: "O código foi entregue antes da validade acabar." }
+        : { titulo: "Número expirado", texto: "Nenhum SMS chegou dentro da validade." };
+    case "REPORTADO":
+      return { titulo: "Número recusado", texto: "O número foi devolvido a pedido seu." };
+    case "FALHOU":
+      return {
+        titulo: "Não foi possível reservar",
+        texto: "O pedido não foi concluído. Tente de novo ou escolha outra rota.",
+      };
+    default:
+      return { titulo: infoStatusLocal(p.status).rotulo, texto: "" };
+  }
+}
+
+/** Categorias do suporte. Vão no assunto do ticket como "[Categoria] …". */
+export const CATEGORIAS_SUPORTE = [
+  { id: "sms", rotulo: "SMS não chegou", icone: "lucide:message-square-dot" },
+  { id: "numero", rotulo: "Problema com o número", icone: "lucide:smartphone" },
+  { id: "pagamento", rotulo: "Pagamento ou recarga", icone: "lucide:credit-card" },
+  { id: "conta", rotulo: "Minha conta", icone: "lucide:user-round" },
+  { id: "api", rotulo: "API e integração", icone: "lucide:code" },
+  { id: "outro", rotulo: "Outro assunto", icone: "lucide:circle-help" },
+] as const;
+
+export type CategoriaSuporte = (typeof CATEGORIAS_SUPORTE)[number]["id"];
+
+/**
+ * As abas da loja. Para o cliente é a mesma chave e o mesmo saldo em todos
+ * os produtos. O status real (ativo/em breve) vem de `produtosDaLoja()`;
+ * `disponivel` aqui é só o padrão.
  */
 export type ProdutoLoja = {
   id: string;

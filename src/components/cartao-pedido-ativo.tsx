@@ -1,208 +1,133 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
 import NextLink from "next/link";
-import { useRouter } from "next/navigation";
-import { Button, Card, Chip, Separator, Spinner, toast } from "@heroui/react";
+import { Button, Card, Separator, Spinner } from "@heroui/react";
 import { Icon } from "@iconify/react";
 import { BotaoCopiar, TextoCopiavel } from "@/components/copiar";
-import { executarAcao } from "@/app/(cliente)/app/actions";
-import type { AcaoCliente } from "@/lib/pedidos";
-import type { PedidoCliente } from "@/components/acompanhar-pedido";
-import {
-  INFO_SERVIDOR,
-  ehServidor,
-  formatarTelefone,
-  iconeServico,
-  nomeServico,
-} from "@/lib/dominio";
+import { Confirmar } from "@/components/confirmar";
+import { ChipPedido } from "@/components/ui";
+import { usePedido, formatarRestante } from "@/components/use-pedido";
+import type { PedidoCliente } from "@/components/pedido-cliente";
+import { formatarTelefone, iconeServico, nomeServico, textoDevolucao } from "@/lib/dominio";
 import { formatarCentavos } from "@/lib/formato";
 
 /**
- * Card de número ativo na visão geral. Tem as mesmas ações da tela de
- * acompanhamento para o caso comum — pegar o código e encerrar — sem obrigar
- * a abrir o pedido.
- *
- * O polling aqui é mais lento (6s) que o da tela de detalhe: a visão geral
- * pode ter vários cards, e cada consulta vira uma chamada ao fornecedor.
+ * Cartão de número em andamento na visão geral: pegar o código e encerrar
+ * sem precisar abrir o pedido. Polling um pouco mais espaçado que o da tela
+ * de detalhe, porque pode haver vários cartões.
  */
-const INTERVALO_POLL_MS = 6000;
-
-export function CartaoPedidoAtivo({ inicial }: { inicial: PedidoCliente }) {
-  const router = useRouter();
-  const [pedido, setPedido] = useState(inicial);
-  const [acaoEmCurso, setAcaoEmCurso] = useState<AcaoCliente | null>(null);
-  const [agora, setAgora] = useState(() => Date.now());
-
-  const mensagens = pedido.mensagens ?? [];
-  const ultima = mensagens.at(-1);
-  const codigo = ultima?.code || null;
-  const textoSms = ultima?.text || null;
-  const recebeuSms = mensagens.length > 0;
-  const ativo = pedido.status === "AGUARDANDO" || pedido.status === "RECEBIDO";
-
-  const vistosRef = useRef(mensagens.length);
-
-  const consultar = useCallback(async () => {
-    try {
-      const resposta = await fetch(`/api/app/pedidos/${pedido.id}`, { cache: "no-store" });
-      if (!resposta.ok) return;
-      setPedido((await resposta.json()) as PedidoCliente);
-    } catch {
-      // Sem rede: a próxima tentativa resolve, e a tela de detalhe mostra o erro.
-    }
-  }, [pedido.id]);
-
-  useEffect(() => {
-    if (!ativo) return;
-    const timer = setInterval(consultar, INTERVALO_POLL_MS);
-    return () => clearInterval(timer);
-  }, [ativo, consultar]);
-
-  useEffect(() => {
-    if (!ativo) return;
-    const timer = setInterval(() => setAgora(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, [ativo]);
-
-  useEffect(() => {
-    if (mensagens.length > vistosRef.current) {
-      toast.success(codigo ? `Código recebido: ${codigo}` : "SMS recebido", {
-        description: textoSms ?? undefined,
-      });
-      router.refresh();
-    }
-    vistosRef.current = mensagens.length;
-  }, [mensagens.length, codigo, textoSms, router]);
-
-  async function agir(acao: AcaoCliente) {
-    setAcaoEmCurso(acao);
-    const resultado = await executarAcao(pedido.id, acao);
-    setAcaoEmCurso(null);
-
-    if (!resultado.ok) {
-      toast.danger("Não deu para concluir a ação", { description: resultado.erro });
-      return;
-    }
-
-    toast.success(
-      acao === "finish"
-        ? "Pedido concluído"
-        : acao === "cancel"
-          ? "Cancelado — o valor volta para o seu saldo"
-          : "Número devolvido",
-    );
-    await consultar();
-    router.refresh();
-  }
-
-  const servidor = ehServidor(pedido.servidor) ? pedido.servidor : 1;
-  const info = INFO_SERVIDOR[servidor];
-
-  const criadoEm = new Date(pedido.criadoEm).getTime();
-  const expiraEm = pedido.expiraEm ? new Date(pedido.expiraEm).getTime() : null;
-  const restanteMs = expiraEm ? expiraEm - agora : null;
-  const faltaParaDevolver = Math.max(0, criadoEm + info.esperaCancelamentoMs - agora);
-  const segundosRestantes = Math.ceil(faltaParaDevolver / 1000);
-  const podeCancelar = ativo && !recebeuSms && faltaParaDevolver === 0;
-  const ocupado = acaoEmCurso !== null;
+export function CartaoPedidoAtivo({
+  inicial,
+  agoraServidor,
+}: {
+  inicial: PedidoCliente;
+  agoraServidor: string;
+}) {
+  const p = usePedido(inicial, { agoraServidor, intervaloMs: 5000 });
+  const { pedido } = p;
+  const segundos = Math.ceil(p.faltaParaDevolverMs / 1000);
 
   return (
     <Card className="p-4 flex flex-col gap-3">
       <div className="flex items-start justify-between gap-2">
         <div className="flex items-center gap-2.5 min-w-0">
           <div className="size-9 rounded-lg bg-surface-secondary flex items-center justify-center shrink-0">
-            <Icon icon={iconeServico(pedido.produto)} className="size-5" />
+            <Icon icon={iconeServico(pedido.produto)} className="size-5" aria-hidden />
           </div>
           <div className="min-w-0">
             <p className="font-medium text-sm truncate">{nomeServico(pedido.produto)}</p>
-            <p className="text-muted text-xs">
-              {formatarCentavos(pedido.vendaCentavos)}
-              {restanteMs !== null && restanteMs > 0 && (
+            <p className="text-muted text-xs" suppressHydrationWarning>
+              <span className="mono">{formatarCentavos(pedido.vendaCentavos)}</span>
+              {p.ativo && p.restanteMs > 0 && (
                 <>
                   {" · "}
-                  <span className={restanteMs < 2 * 60 * 1000 ? "text-warning" : ""}>
-                    {formatarRestante(restanteMs)} restantes
+                  <span className={p.restanteMs < 2 * 60 * 1000 ? "text-warning" : ""}>
+                    {formatarRestante(p.restanteMs)} restantes
                   </span>
                 </>
               )}
             </p>
           </div>
         </div>
-        <Chip size="sm" color={codigo ? "success" : "warning"} variant="soft">
-          {codigo ? "Código recebido" : "Aguardando SMS"}
-        </Chip>
+        <ChipPedido status={pedido.status} estornado={pedido.estornado} />
       </div>
 
-      {pedido.telefone && (
+      {pedido.telefone ? (
         <TextoCopiavel
           texto={pedido.telefone.replace(/\D/g, "")}
           exibir={formatarTelefone(pedido.telefone)}
           className="text-base -ml-2 self-start"
         />
-      )}
+      ) : null}
 
-      {codigo ? (
-        <div className="rounded-lg bg-surface-secondary px-3 py-2.5 flex items-center justify-between gap-3">
-          <span className="mono text-2xl font-semibold tracking-widest text-success">
-            {codigo}
-          </span>
-          <BotaoCopiar texto={codigo} rotulo="Copiar código" variant="secondary" />
-        </div>
-      ) : recebeuSms && textoSms ? (
-        <div className="rounded-lg bg-surface-secondary px-3 py-2.5 flex items-start justify-between gap-2">
-          <p className="text-sm">{textoSms}</p>
-          <BotaoCopiar texto={textoSms} rotulo="Copiar mensagem" />
-        </div>
-      ) : (
-        <div className="flex items-center gap-2 text-muted text-xs">
-          <Spinner size="sm" />
-          Aguardando o SMS…
-        </div>
-      )}
+      <div aria-live="polite" aria-atomic="true">
+        {p.codigo ? (
+          <div className="rounded-xl border border-success/30 bg-success/10 px-3 py-2.5 flex items-center justify-between gap-3">
+            <span className="mono text-3xl font-semibold tracking-[0.18em] text-success break-all">
+              {p.codigo}
+            </span>
+            <BotaoCopiar texto={p.codigo} rotulo="Copiar código" variant="secondary" />
+          </div>
+        ) : p.recebeuSms && p.ultima?.text ? (
+          <div className="rounded-xl bg-surface-secondary px-3 py-2.5 flex items-start justify-between gap-2">
+            <p className="text-sm break-words">{p.ultima.text}</p>
+            <BotaoCopiar texto={p.ultima.text} rotulo="Copiar mensagem" />
+          </div>
+        ) : p.emCurso ? (
+          <div className="flex items-center gap-2 text-muted text-xs">
+            <Spinner size="sm" />
+            {p.reservando ? "Reservando seu número…" : "Aguardando o SMS…"}
+          </div>
+        ) : pedido.estornado ? (
+          <p className="text-muted text-xs">
+            {textoDevolucao(pedido.motivoEstorno)} O valor voltou para o seu saldo.
+          </p>
+        ) : null}
+      </div>
 
       <Separator />
 
       <div className="flex flex-wrap items-center gap-2">
-        {recebeuSms && (
+        {p.podeConcluir && (
           <Button
             size="sm"
             variant="primary"
-            isPending={acaoEmCurso === "finish"}
-            isDisabled={ocupado}
-            onPress={() => agir("finish")}
+            isPending={p.acaoEmCurso === "finish"}
+            isDisabled={p.ocupado}
+            onPress={() => p.agir("finish")}
           >
             <Icon icon="lucide:check" className="size-4" />
             Concluir
           </Button>
         )}
 
-        {!recebeuSms && (
-          <Button
-            size="sm"
-            variant="secondary"
-            isPending={acaoEmCurso === "cancel"}
-            isDisabled={ocupado || !podeCancelar}
-            onPress={() => agir("cancel")}
+        {p.ativo && !p.recebeuSms && (
+          <Confirmar
+            titulo="Cancelar este pedido?"
+            texto={`O número é devolvido e ${formatarCentavos(pedido.vendaCentavos)} voltam para o seu saldo na hora.`}
+            rotulo="Cancelar pedido"
+            aoConfirmar={() => p.agir("cancel")}
           >
-            <Icon icon="lucide:x" className="size-4" />
-            {podeCancelar ? "Cancelar" : `Cancelar em ${segundosRestantes}s`}
-          </Button>
+            <Button
+              size="sm"
+              variant="secondary"
+              isPending={p.acaoEmCurso === "cancel"}
+              isDisabled={p.ocupado || !p.podeCancelar}
+            >
+              <Icon icon="lucide:x" className="size-4" />
+              {p.podeCancelar ? "Cancelar" : `Cancelar em ${segundos}s`}
+            </Button>
+          </Confirmar>
         )}
 
         <NextLink
           href={`/app/pedidos/${pedido.id}`}
           className="button button--ghost button--sm ml-auto"
         >
-          Abrir pedido
-          <Icon icon="lucide:arrow-right" className="size-4" />
+          {p.ativo ? "Mais opções" : "Abrir pedido"}
+          <Icon icon="lucide:arrow-right" className="size-4" aria-hidden />
         </NextLink>
       </div>
     </Card>
   );
-}
-
-function formatarRestante(ms: number): string {
-  const total = Math.floor(ms / 1000);
-  return `${String(Math.floor(total / 60)).padStart(2, "0")}:${String(total % 60).padStart(2, "0")}`;
 }

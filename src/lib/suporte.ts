@@ -1,5 +1,6 @@
 import "server-only";
 import { prisma } from "./prisma";
+import { enviarAvisoTicketAdmin } from "./email";
 
 /**
  * Ticket de suporte. Fechar é só um sinal de "resolvido" — não trava a
@@ -9,13 +10,16 @@ import { prisma } from "./prisma";
  */
 
 export async function criarTicket(usuarioId: string, assunto: string, mensagem: string) {
-  return prisma.ticket.create({
+  const ticket = await prisma.ticket.create({
     data: {
       usuarioId,
       assunto: assunto.trim(),
       mensagens: { create: { texto: mensagem.trim(), deAdmin: false } },
     },
   });
+  // Aviso por e-mail à equipe; nunca derruba a criação (a função não lança).
+  void enviarAvisoTicketAdmin({ ticketId: ticket.id, assunto: ticket.assunto });
+  return ticket;
 }
 
 export async function responderTicket(ticketId: string, texto: string, deAdmin: boolean) {
@@ -32,6 +36,14 @@ export async function responderTicket(ticketId: string, texto: string, deAdmin: 
       ? { atualizadoEm: new Date() }
       : { status: "ABERTO", fechadoEm: null },
   });
+
+  if (!deAdmin) {
+    const ticket = await prisma.ticket.findUnique({
+      where: { id: ticketId },
+      select: { assunto: true },
+    });
+    if (ticket) void enviarAvisoTicketAdmin({ ticketId, assunto: ticket.assunto });
+  }
 }
 
 export async function fecharTicket(ticketId: string) {
@@ -48,19 +60,33 @@ export async function reabrirTicket(ticketId: string) {
   });
 }
 
+/** Tickets do cliente com a última mensagem (para saber se o suporte já respondeu). */
 export function listarTicketsUsuario(usuarioId: string) {
   return prisma.ticket.findMany({
     where: { usuarioId },
     orderBy: { atualizadoEm: "desc" },
+    take: 100,
+    include: {
+      mensagens: {
+        orderBy: { criadoEm: "desc" },
+        take: 1,
+        select: { deAdmin: true, criadoEm: true },
+      },
+    },
   });
 }
 
-export function listarTicketsAdmin(status?: "ABERTO" | "FECHADO") {
-  return prisma.ticket.findMany({
-    where: status ? { status } : {},
-    orderBy: { atualizadoEm: "desc" },
-    include: { usuario: { select: { nome: true, email: true } } },
-  });
+/**
+ * Situação do ticket como o cliente entende. ABERTO com a última mensagem do
+ * suporte = "Respondido" (a bola está com o cliente).
+ */
+export function situacaoTicket(status: string, ultimaDoSuporte: boolean) {
+  if (status === "FECHADO") {
+    return { rotulo: "Resolvido", cor: "default" as const };
+  }
+  return ultimaDoSuporte
+    ? { rotulo: "Respondido", cor: "success" as const }
+    : { rotulo: "Aguardando suporte", cor: "warning" as const };
 }
 
 export function obterTicket(ticketId: string) {
