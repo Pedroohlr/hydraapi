@@ -539,3 +539,46 @@ async function atualizarDisputa(disputa: Stripe.Dispute): Promise<string> {
   }
   return r.count > 0 ? `disputa atualizada: ${disputa.status}` : `disputa desconhecida: ${disputa.id}`;
 }
+
+/**
+ * A taxa da Stripe só existe quando a transação de saldo sai de "pending" —
+ * no momento do webhook ela costuma ainda não estar disponível. O cron chama
+ * isto e completa as taxas que ficaram em branco (até 20 por rodada).
+ */
+export async function completarTaxasPendentes(): Promise<number> {
+  if (!stripeConfigurada()) return 0;
+  const pendentes = await prisma.pagamento.findMany({
+    where: {
+      status: { in: ["PAGO", "REEMBOLSADO"] },
+      taxaCentavos: null,
+      stripePaymentIntentId: { not: null },
+      pagoEm: { gte: new Date(Date.now() - 30 * 24 * 60 * 60 * 1000) },
+    },
+    select: { id: true, stripePaymentIntentId: true },
+    orderBy: { pagoEm: "desc" },
+    take: 20,
+  });
+  let completadas = 0;
+  for (const p of pendentes) {
+    try {
+      const intent = await stripe().paymentIntents.retrieve(p.stripePaymentIntentId!, {
+        expand: ["latest_charge.balance_transaction"],
+      });
+      const cobranca = intent.latest_charge && typeof intent.latest_charge === "object" ? (intent.latest_charge as Stripe.Charge) : null;
+      const transacao =
+        cobranca?.balance_transaction && typeof cobranca.balance_transaction === "object"
+          ? (cobranca.balance_transaction as Stripe.BalanceTransaction)
+          : null;
+      if (transacao && transacao.currency === "brl") {
+        await prisma.pagamento.update({
+          where: { id: p.id },
+          data: { taxaCentavos: transacao.fee, metodo: cobranca?.payment_method_details?.type ?? undefined },
+        });
+        completadas++;
+      }
+    } catch (erro) {
+      log.warn("stripe.taxa_pendente_falhou", { pagamentoId: p.id, erro });
+    }
+  }
+  return completadas;
+}

@@ -10,6 +10,7 @@ import { formatarCentavos } from "./formato";
 import { alertar } from "./alertas";
 import { log } from "./log";
 import { executarRotinasEmail } from "./email/rotinas";
+import { completarTaxasPendentes } from "./stripe";
 
 /** Chaves de Config usadas pelo cron (lidas pelo admin e pelo /api/health). */
 export const CHAVES_CRON = {
@@ -141,6 +142,8 @@ export async function executarCron(): Promise<ResultadoCron> {
     saude = await verificarSaude();
     // E-mails agendados (lembrete de confirmação, saldo parado, resumo diário).
     saude.emails = await executarRotinasEmail();
+    // Taxas da Stripe que ainda estavam "pending" quando o webhook chegou.
+    saude.taxasStripeCompletadas = await completarTaxasPendentes().catch(() => 0);
   }
 
   // 4. Limpeza.
