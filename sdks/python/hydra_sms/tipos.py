@@ -48,6 +48,8 @@ class _NumeroBase(TypedDict):
     origem: str
     criado_em: str
     expira_em: Optional[str]
+    cancelavel_em: Optional[str]
+    cancelamento_automatico_em: Optional[str]
     sms_recebido_em: Optional[str]
     atualizado_em: str
 

@@ -57,6 +57,10 @@ export interface Numero {
   origem: "api" | "web";
   criado_em: string;
   expira_em: string | null;
+  /** A partir de quando `cancel` (e `ban` sem SMS) é aceito. */
+  cancelavel_em: string | null;
+  /** Cancelamento automático agendado pela preferência da conta. */
+  cancelamento_automatico_em: string | null;
   sms_recebido_em: string | null;
   atualizado_em: string;
   /** Presente (e igual a "teste") só em pedidos do sandbox. */

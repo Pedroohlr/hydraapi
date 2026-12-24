@@ -85,13 +85,13 @@ model Usuario {
   dono              Boolean   @default(false)
 
   /// Origem do cadastro, para medir aquisição (UTM da primeira visita).
-  utmSource         String?
-  utmMedium         String?
-  utmCampaign       String?
-  referrer          String?
-  ipCadastro        String?
-  ultimoLoginEm     DateTime?
-  ultimoIp          String?
+  utmSource     String?
+  utmMedium     String?
+  utmCampaign   String?
+  referrer      String?
+  ipCadastro    String?
+  ultimoLoginEm DateTime?
+  ultimoIp      String?
 
   /// Preferências de e-mail. Marketing é opt-in (LGPD): nasce desligado.
   emailMarketing        Boolean   @default(false)
@@ -100,26 +100,29 @@ model Usuario {
   alertaSaldoCentavos   Int?
   /// Mandar o código do SMS também por e-mail (desligado por padrão).
   emailCodigoSms        Boolean   @default(false)
+  /// Cancelar sozinho números sem SMS depois de tantos minutos (null =
+  /// desligado). Vale para painel e API; copiado para o pedido na compra.
+  cancelarAutoMin       Int?
   /// Controle de frequência dos e-mails automáticos (um de cada por janela).
   lembreteVerificacaoEm DateTime?
   avisoSaldoBaixoEm     DateTime?
   avisoCheckoutEm       DateTime?
   reativacaoEm          DateTime?
 
-  criadoEm          DateTime  @default(now())
-  atualizadoEm      DateTime  @updatedAt
+  criadoEm     DateTime @default(now())
+  atualizadoEm DateTime @updatedAt
 
-  lancamentos         Lancamento[]
-  pagamentos          Pagamento[]
-  pedidos             Pedido[]
-  contasNoFornecedor  UsuarioFornecedor[]
-  chavesApi           ChaveApi[]
-  tickets             Ticket[]
-  webhooks            EndpointWebhook[]
-  pedidosTeste        PedidoTeste[]
-  tokens              TokenUsuario[]
-  interesses          InteresseProduto[]
-  emails              EnvioEmail[]
+  lancamentos        Lancamento[]
+  pagamentos         Pagamento[]
+  pedidos            Pedido[]
+  contasNoFornecedor UsuarioFornecedor[]
+  chavesApi          ChaveApi[]
+  tickets            Ticket[]
+  webhooks           EndpointWebhook[]
+  pedidosTeste       PedidoTeste[]
+  tokens             TokenUsuario[]
+  interesses         InteresseProduto[]
+  emails             EnvioEmail[]
 
   @@index([criadoEm])
   @@index([papel, criadoEm])
@@ -149,11 +152,11 @@ model TokenUsuario {
 
 /// Lista de espera dos produtos "em breve".
 model InteresseProduto {
-  id        String   @id @default(cuid())
+  id        String    @id @default(cuid())
   usuarioId String
-  usuario   Usuario  @relation(fields: [usuarioId], references: [id], onDelete: Cascade)
+  usuario   Usuario   @relation(fields: [usuarioId], references: [id], onDelete: Cascade)
   produto   String
-  criadoEm  DateTime @default(now())
+  criadoEm  DateTime  @default(now())
   /// Quando recebeu o e-mail "produto lançado".
   avisadoEm DateTime?
 
@@ -164,13 +167,13 @@ model InteresseProduto {
 /// Trilha de auditoria de ações administrativas (papel, bloqueio, preço,
 /// config, ajuste de saldo, estorno manual). Nunca é editada nem apagada.
 model AuditoriaAdmin {
-  id        String   @id @default(cuid())
-  autorId   String
-  acao      String
-  alvoTipo  String
-  alvoId    String?
-  detalhes  Json     @default("{}")
-  criadoEm  DateTime @default(now())
+  id       String   @id @default(cuid())
+  autorId  String
+  acao     String
+  alvoTipo String
+  alvoId   String?
+  detalhes Json     @default("{}")
+  criadoEm DateTime @default(now())
 
   @@index([criadoEm])
   @@index([alvoTipo, alvoId])
@@ -180,15 +183,15 @@ model AuditoriaAdmin {
 /// Idempotência da API pública: o mesmo `Idempotency-Key` devolve a mesma
 /// resposta em vez de comprar de novo.
 model IdempotenciaApi {
-  id          String   @id @default(cuid())
-  usuarioId   String
-  chave       String
-  rota        String
-  hashCorpo   String
+  id         String   @id @default(cuid())
+  usuarioId  String
+  chave      String
+  rota       String
+  hashCorpo  String
   /// Null enquanto a primeira requisição ainda está em andamento.
-  statusHttp  Int?
-  resposta    Json?
-  criadoEm    DateTime @default(now())
+  statusHttp Int?
+  resposta   Json?
+  criadoEm   DateTime @default(now())
 
   @@unique([usuarioId, chave])
   @@index([criadoEm])
@@ -209,15 +212,15 @@ model LimiteTaxa {
 /// criação, igual todo serviço sério faz (Stripe, GitHub). Se o banco vazar,
 /// a chave não serve pra nada sozinha.
 model ChaveApi {
-  id        String    @id @default(cuid())
+  id        String  @id @default(cuid())
   usuarioId String
-  usuario   Usuario   @relation(fields: [usuarioId], references: [id], onDelete: Cascade)
+  usuario   Usuario @relation(fields: [usuarioId], references: [id], onDelete: Cascade)
 
-  chaveHash String  @unique
+  chaveHash String @unique
   /// Pedaço visível pro cliente reconhecer a chave sem guardar o valor
   /// inteiro em lugar nenhum (nem nós temos mais o texto puro depois daqui).
   prefixo   String
-  nome      String  @default("Chave padrão")
+  nome      String @default("Chave padrão")
 
   /// LIVE mexe em saldo real; TESTE é o sandbox (pedidos em PedidoTeste).
   modo                 ModoApi  @default(LIVE)
@@ -312,7 +315,7 @@ model Pedido {
   /// PROXY referencia o fornecedor via `UsuarioFornecedor`, não aqui.
   meusmsId Int? @unique
 
-  produto String
+  produto   String
   /// Null em quem não é NUMERO_VIRTUAL — proxy não tem servidor do meusms.
   servidor  Int?
   pais      String  @default("brazil")
@@ -346,17 +349,20 @@ model Pedido {
   motivoEstorno String?
 
   /// Primeiro SMS recebido: mede o tempo de entrega por serviço/servidor.
-  smsRecebidoEm DateTime?
+  smsRecebidoEm       DateTime?
   /// De onde veio a compra: "web" ou "api".
-  origem        String    @default("web")
+  origem              String    @default("web")
   /// Chave de API que fez a compra (limite diário por chave).
-  chaveApiId    String?
+  chaveApiId          String?
   /// Código interno do erro quando a compra falhou (ErroMeuSms.codigo).
-  erroCodigo    String?
+  erroCodigo          String?
   /// Quantas vezes seguidas o fornecedor respondeu 404 para esse pedido.
-  falhasNaoEncontrado Int @default(0)
+  falhasNaoEncontrado Int       @default(0)
 
   expiraEm       DateTime?
+  /// Cancelamento automático agendado (preferência da conta na hora da
+  /// compra). O cron cancela se até lá nenhum SMS chegou.
+  cancelarAutoEm DateTime?
   sincronizadoEm DateTime?
   criadoEm       DateTime  @default(now())
   atualizadoEm   DateTime  @updatedAt
@@ -368,6 +374,7 @@ model Pedido {
   @@index([criadoEm])
   @@index([tipo, status, criadoEm])
   @@index([produto, servidor, criadoEm])
+  @@index([status, cancelarAutoEm])
 }
 
 /// Conta persistente de um usuário num fornecedor de produto instantâneo
@@ -376,9 +383,9 @@ model Pedido {
 /// fornecedor, e cada `Pedido` de GB só aumenta o limite desse sub-usuário já
 /// existente (ou cria o primeiro, na estreia).
 model UsuarioFornecedor {
-  id         String   @id @default(cuid())
+  id         String  @id @default(cuid())
   usuarioId  String
-  usuario    Usuario  @relation(fields: [usuarioId], references: [id], onDelete: Cascade)
+  usuario    Usuario @relation(fields: [usuarioId], references: [id], onDelete: Cascade)
   fornecedor String
 
   /// Id do sub-usuário no lado do fornecedor (ex.: id numérico do Webshare).
@@ -398,9 +405,9 @@ model UsuarioFornecedor {
 /// servidores daquele produto; um com servidor definido tem prioridade.
 /// Sem registro ativo, o serviço simplesmente não é vendido.
 model PrecoServico {
-  id      String      @id @default(cuid())
-  tipo    TipoProduto @default(NUMERO_VIRTUAL)
-  produto String
+  id       String      @id @default(cuid())
+  tipo     TipoProduto @default(NUMERO_VIRTUAL)
+  produto  String
   /// Só usado em NUMERO_VIRTUAL — os outros tipos não têm servidor.
   servidor Int?
 
@@ -469,9 +476,9 @@ model Ticket {
 }
 
 model MensagemTicket {
-  id       String  @id @default(cuid())
+  id       String @id @default(cuid())
   ticketId String
-  ticket   Ticket  @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  ticket   Ticket @relation(fields: [ticketId], references: [id], onDelete: Cascade)
 
   /// true = suporte/admin escreveu; false = o próprio cliente dono do ticket.
   deAdmin Boolean @default(false)
@@ -543,20 +550,20 @@ enum StatusEntregaWebhook {
 }
 
 model EntregaWebhook {
-  id                String               @id @default(cuid())
-  endpointId        String
-  endpoint          EndpointWebhook      @relation(fields: [endpointId], references: [id], onDelete: Cascade)
-  eventoId          String
-  tipo              String
-  payload           Json
-  status            StatusEntregaWebhook @default(PENDENTE)
-  tentativas        Int                  @default(0)
-  proximaTentativaEm DateTime            @default(now())
-  ultimoStatusHttp  Int?
-  ultimoErro        String?
-  duracaoMs         Int?
-  entregueEm        DateTime?
-  criadoEm          DateTime             @default(now())
+  id                 String               @id @default(cuid())
+  endpointId         String
+  endpoint           EndpointWebhook      @relation(fields: [endpointId], references: [id], onDelete: Cascade)
+  eventoId           String
+  tipo               String
+  payload            Json
+  status             StatusEntregaWebhook @default(PENDENTE)
+  tentativas         Int                  @default(0)
+  proximaTentativaEm DateTime             @default(now())
+  ultimoStatusHttp   Int?
+  ultimoErro         String?
+  duracaoMs          Int?
+  entregueEm         DateTime?
+  criadoEm           DateTime             @default(now())
 
   @@index([status, proximaTentativaEm])
   @@index([endpointId, criadoEm])
@@ -565,26 +572,27 @@ model EntregaWebhook {
 /// Números comprados com chave de TESTE (sandbox). Tabela separada de
 /// propósito: nada aqui entra em saldo, ledger ou métricas.
 model PedidoTeste {
-  id            String       @id @default(cuid())
-  usuarioId     String
-  usuario       Usuario      @relation(fields: [usuarioId], references: [id], onDelete: Cascade)
-  chaveApiId    String?
-  produto       String
-  servidor      Int
-  pais          String       @default("brazil")
-  operadora     String?
-  ddd           Int?
-  telefone      String
-  status        StatusPedido @default(AGUARDANDO)
-  mensagens     Json         @default("[]")
-  recebeuSms    Boolean      @default(false)
-  vendaCentavos Int
-  estornadoEm   DateTime?
-  motivoEstorno String?
-  smsRecebidoEm DateTime?
-  expiraEm      DateTime
-  criadoEm      DateTime     @default(now())
-  atualizadoEm  DateTime     @updatedAt
+  id             String       @id @default(cuid())
+  usuarioId      String
+  usuario        Usuario      @relation(fields: [usuarioId], references: [id], onDelete: Cascade)
+  chaveApiId     String?
+  produto        String
+  servidor       Int
+  pais           String       @default("brazil")
+  operadora      String?
+  ddd            Int?
+  telefone       String
+  status         StatusPedido @default(AGUARDANDO)
+  mensagens      Json         @default("[]")
+  recebeuSms     Boolean      @default(false)
+  vendaCentavos  Int
+  estornadoEm    DateTime?
+  motivoEstorno  String?
+  smsRecebidoEm  DateTime?
+  expiraEm       DateTime
+  cancelarAutoEm DateTime?
+  criadoEm       DateTime     @default(now())
+  atualizadoEm   DateTime     @updatedAt
 
   @@index([usuarioId, criadoEm])
 }
@@ -611,15 +619,15 @@ enum StatusIncidente {
 
 /// Incidente publicado na página de status (escrito pelo admin).
 model Incidente {
-  id          String          @id @default(cuid())
-  titulo      String
-  mensagem    String
-  componentes String[]
-  status      StatusIncidente @default(INVESTIGANDO)
-  autorId     String
-  criadoEm    DateTime        @default(now())
-  atualizadoEm DateTime       @updatedAt
-  resolvidoEm DateTime?
+  id           String          @id @default(cuid())
+  titulo       String
+  mensagem     String
+  componentes  String[]
+  status       StatusIncidente @default(INVESTIGANDO)
+  autorId      String
+  criadoEm     DateTime        @default(now())
+  atualizadoEm DateTime        @updatedAt
+  resolvidoEm  DateTime?
 
   @@index([criadoEm])
 }

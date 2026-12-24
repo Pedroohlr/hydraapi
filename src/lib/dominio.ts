@@ -68,6 +68,28 @@ export const INFO_SERVIDOR: Record<
   },
 };
 
+/** Faixa aceita para o cancelamento automático (minutos após a compra). */
+export const CANCELAR_AUTO_MIN = 2;
+export const CANCELAR_AUTO_MAX = 20;
+
+/** A partir de quando a rota aceita cancelar (ou recusar sem SMS). */
+export function cancelavelEm(criadoEm: Date, servidor: number | null): Date {
+  const espera = servidor !== null && ehServidor(servidor) ? INFO_SERVIDOR[servidor].esperaCancelamentoMs : 0;
+  return new Date(criadoEm.getTime() + espera);
+}
+
+/**
+ * Momento do cancelamento automático: `minutos` após a compra, nunca antes de
+ * a rota liberar o cancelamento. Null quando a preferência está desligada.
+ */
+export function momentoCancelarAuto(criadoEm: Date, servidor: number | null, minutos: number | null): Date | null {
+  if (minutos === null || !Number.isInteger(minutos) || minutos < CANCELAR_AUTO_MIN || minutos > CANCELAR_AUTO_MAX) {
+    return null;
+  }
+  const alvo = criadoEm.getTime() + minutos * 60_000;
+  return new Date(Math.max(alvo, cancelavelEm(criadoEm, servidor).getTime()));
+}
+
 /** Nome comercial da rota; aceita qualquer valor (pedido antigo, null). */
 export function rotuloServidor(servidor: number | null | undefined): string {
   return ehServidor(servidor) ? INFO_SERVIDOR[servidor].rotulo : "—";
@@ -495,10 +517,12 @@ export function descreverPedido(p: {
     case "RECEBIDO":
       return {
         titulo: "Código recebido",
-        texto: "Use o código no aplicativo. Se precisar, peça outro SMS sem custo.",
+        texto: "Use o código no aplicativo.",
       };
     case "CONCLUIDO":
-      return { titulo: "Pedido concluído", texto: "Tudo certo com este número." };
+      return p.recebeuSms
+        ? { titulo: "Código recebido", texto: "Use o código no aplicativo. O número foi concluído." }
+        : { titulo: "Pedido concluído", texto: "Tudo certo com este número." };
     case "CANCELADO":
       return { titulo: "Pedido cancelado", texto: "Este número foi devolvido." };
     case "EXPIRADO":

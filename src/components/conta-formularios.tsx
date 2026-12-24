@@ -13,11 +13,13 @@ import {
 } from "@heroui/react";
 import { Icon } from "@iconify/react";
 import { AlertaForm } from "@/components/conta-ui";
+import { CANCELAR_AUTO_MAX, CANCELAR_AUTO_MIN, INFO_SERVIDOR } from "@/lib/dominio";
 import {
   atualizarNome,
   excluirConta,
   reenviarVerificacao,
   sairDosOutrosDispositivos,
+  salvarCancelamentoAuto,
   salvarNotificacoes,
   solicitarTrocaEmail,
   trocarSenha,
@@ -372,6 +374,36 @@ export function ContaNotificacoes({
       {erro && <AlertaForm>{erro}</AlertaForm>}
       <Button type="submit" variant="primary" size="sm" isPending={enviando}>
         {enviando ? "Salvando…" : "Salvar preferências"}
+      </Button>
+    </form>
+  );
+}
+
+export function ContaCancelamentoAuto({ minutos }: { minutos: number | null }) {
+  const [ligado, setLigado] = useState(minutos !== null);
+  const { executar, enviando, erro } = useAcaoConta(salvarCancelamentoAuto);
+  return (
+    <form action={executar} className="space-y-4">
+      <Opcao
+        name="cancelarAutoLigado"
+        inicial={minutos !== null}
+        titulo="Cancelar sozinho números que não receberem SMS"
+        descricao="Vale para compras pelo painel e pela API. O valor volta para o saldo na hora do cancelamento."
+        onChange={setLigado}
+      />
+      {ligado && (
+        <TextField name="cancelarAutoMin" defaultValue={String(minutos ?? 5)} isRequired className="max-w-48">
+          <Label>Cancelar após (minutos)</Label>
+          <Input type="number" inputMode="numeric" min={CANCELAR_AUTO_MIN} max={CANCELAR_AUTO_MAX} step={1} />
+          <Description>
+            De {CANCELAR_AUTO_MIN} a {CANCELAR_AUTO_MAX} min. Na {INFO_SERVIDOR[1].rotulo}, nunca antes de 2 min.
+          </Description>
+        </TextField>
+      )}
+      <p className="text-xs text-muted">Só vale para compras feitas depois de salvar. Se o SMS chegar antes, nada é cancelado.</p>
+      {erro && <AlertaForm>{erro}</AlertaForm>}
+      <Button type="submit" variant="primary" size="sm" isPending={enviando}>
+        {enviando ? "Salvando…" : "Salvar"}
       </Button>
     </form>
   );

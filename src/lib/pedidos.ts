@@ -15,7 +15,16 @@ import {
   type Mensagem,
   type Pedido as PedidoProvedor,
 } from "./meusms";
-import { ACRESCIMO_DDD, INFO_SERVIDOR, aceitaOperadora, ehServidor, nomeServico } from "./dominio";
+import {
+  ACRESCIMO_DDD,
+  INFO_SERVIDOR,
+  aceitaOperadora,
+  cancelavelEm,
+  ehServidor,
+  momentoCancelarAuto,
+  nomeServico,
+  rotuloServidor,
+} from "./dominio";
 import { formatarCentavos } from "./formato";
 import { inicioDoDia } from "./datas";
 import { registrarAuditoria } from "./auditoria";
@@ -248,7 +257,7 @@ export async function comprarNumero(dados: DadosCompra): Promise<ResultadoCompra
 
   const usuario = await prisma.usuario.findUnique({
     where: { id: usuarioId },
-    select: { bloqueadoEm: true, motivoBloqueio: true },
+    select: { bloqueadoEm: true, motivoBloqueio: true, cancelarAutoMin: true },
   });
   if (!usuario) return { ok: false, erro: "Conta não encontrada.", codigo: "bloqueado" };
   if (usuario.bloqueadoEm) {
@@ -336,6 +345,7 @@ export async function comprarNumero(dados: DadosCompra): Promise<ResultadoCompra
 
   // Passo 1 — reserva: cria o pedido e debita, na mesma transação.
   let pedido: Pedido;
+  const agoraCompra = new Date();
   try {
     pedido = await prisma.$transaction(async (tx) => {
       const criado = await tx.pedido.create({
@@ -352,6 +362,8 @@ export async function comprarNumero(dados: DadosCompra): Promise<ResultadoCompra
           status: "CRIANDO",
           origem,
           chaveApiId: dados.chaveApiId ?? null,
+          criadoEm: agoraCompra,
+          cancelarAutoEm: momentoCancelarAuto(agoraCompra, servidor, usuario.cancelarAutoMin),
         },
       });
 
@@ -650,7 +662,31 @@ async function aplicarEstado(pedido: Pedido, doProvedor: PedidoProvedor): Promis
     await estornar(atualizado.id, fim.motivo, fim.descricao);
     return prisma.pedido.findUniqueOrThrow({ where: { id: atualizado.id } });
   }
+  if (recebeuSms && pedidoAtivo(atualizado.status)) return concluirAoReceber(atualizado);
   return atualizado;
+}
+
+/**
+ * Regra do produto: chegou o código, o número está entregue. Concluímos na
+ * hora (no fornecedor e aqui), para não acumular números "esperando
+ * confirmação" e para não existir estorno depois do código. Se o fornecedor
+ * recusar o finish, o pedido fica CONCLUIDO aqui mesmo: o SMS já foi cobrado
+ * e o número expira lá sozinho.
+ */
+async function concluirAoReceber(pedido: Pedido): Promise<Pedido> {
+  if (pedido.meusmsId) {
+    await agirNoPedido(pedido.meusmsId, "finish").catch((erro) =>
+      log.warn("pedido.concluir_automatico_falhou", {
+        pedidoId: pedido.id,
+        codigo: erro instanceof ErroMeuSms ? erro.codigo : "desconhecido",
+      }),
+    );
+  }
+  await prisma.pedido.updateMany({
+    where: { id: pedido.id, status: { in: ["AGUARDANDO", "RECEBIDO"] } },
+    data: { status: "CONCLUIDO" },
+  });
+  return prisma.pedido.findUniqueOrThrow({ where: { id: pedido.id } });
 }
 
 /**
@@ -870,9 +906,11 @@ export function ehAcaoCliente(valor: unknown): valor is AcaoCliente {
  * Executa no fornecedor uma ação pedida pelo cliente e ressincroniza.
  * Regras de estado conferidas aqui para dar uma mensagem clara (e não
  * depender do erro do fornecedor):
- *  - concluir: só depois de receber o código (concluir sem SMS não estorna);
- *  - cancelar / app recusou: só enquanto ativo;
- *  - pedir outro SMS: só depois do primeiro código, enquanto ativo.
+ *  - o número é concluído sozinho quando o código chega (concluirAoReceber),
+ *    então cancelar/recusar só existem antes do código, e nunca há estorno
+ *    depois dele; `finish` com código é aceito (idempotente) e `resend` não
+ *    existe mais;
+ *  - cancelar / recusar: só depois da espera da rota.
  */
 export async function acaoNoPedido(
   pedido: Pedido,
@@ -892,12 +930,41 @@ export async function acaoNoPedido(
       codigo: "estado",
     };
   }
-  if (acao === "resend" && !pedido.recebeuSms) {
+  if (pedido.recebeuSms) {
+    // Normalmente já está CONCLUIDO; aqui só se o estado local estava atrasado.
+    if (acao === "finish") {
+      const depois = await concluirAoReceber(pedido);
+      avisarMudancas(pedido, depois);
+      return { ok: true, pedido: depois };
+    }
     return {
       ok: false,
-      erro: "Pedir outro SMS só funciona depois do primeiro código. Aguarde o primeiro chegar.",
+      erro:
+        acao === "resend"
+          ? "O número é concluído automaticamente quando o código chega. Para receber outro código, compre um novo número."
+          : "O código já chegou e o número foi concluído. Depois do código não há cancelamento nem estorno.",
       codigo: "estado",
     };
+  }
+  if (acao === "resend") {
+    return {
+      ok: false,
+      erro: "O número é concluído automaticamente quando o código chega. Para receber outro código, compre um novo número.",
+      codigo: "estado",
+    };
+  }
+  if (acao === "cancel" || acao === "ban") {
+    const liberaEm = cancelavelEm(pedido.criadoEm, pedido.servidor).getTime();
+    const faltam = Math.ceil((liberaEm - Date.now()) / 1000);
+    if (faltam > 0) {
+      return {
+        ok: false,
+        erro: `Na ${rotuloServidor(pedido.servidor)}, ${acao === "cancel" ? "cancelar" : "recusar"} fica disponível ${Math.round(
+          (liberaEm - pedido.criadoEm.getTime()) / 60_000,
+        )} minutos após a compra. Faltam ${faltam} s.`,
+        codigo: "estado",
+      };
+    }
   }
 
   try {
@@ -922,4 +989,47 @@ export async function acaoNoPedido(
   }
 
   return { ok: true, pedido: await sincronizar(pedido) };
+}
+
+/**
+ * Cron: cancela os números cujo cancelamento automático venceu e que ainda
+ * não receberam SMS. Sincroniza antes (o SMS pode ter acabado de chegar) e
+ * usa a mesma ação do cliente, então o estorno e os webhooks seguem o fluxo
+ * normal. Se o fornecedor recusar, tenta de novo na próxima rodada; quando o
+ * número expira, sai da fila sozinho.
+ */
+export async function cancelarAutomaticos(): Promise<{ verificados: number; cancelados: number }> {
+  const vencidos = await prisma.pedido.findMany({
+    where: {
+      tipo: "NUMERO_VIRTUAL",
+      status: "AGUARDANDO",
+      recebeuSms: false,
+      estornadoEm: null,
+      meusmsId: { not: null },
+      cancelarAutoEm: { lte: new Date() },
+    },
+    orderBy: { cancelarAutoEm: "asc" },
+    take: 50,
+  });
+  let cancelados = 0;
+  for (let i = 0; i < vencidos.length; i += 5) {
+    await Promise.all(
+      vencidos.slice(i, i + 5).map(async (pedido) => {
+        try {
+          const atual = await sincronizar(pedido);
+          if (!pedidoAtivo(atual.status) || atual.recebeuSms || atual.estornadoEm) return;
+          const r = await acaoNoPedido(atual, "cancel");
+          if (r.ok) {
+            cancelados++;
+            log.info("pedido.cancelado_automatico", { pedidoId: pedido.id, usuarioId: pedido.usuarioId });
+          } else {
+            log.warn("pedido.cancelar_automatico_falhou", { pedidoId: pedido.id, erro: r.erro });
+          }
+        } catch (erro) {
+          log.error("pedido.cancelar_automatico_erro", { pedidoId: pedido.id, erro });
+        }
+      }),
+    );
+  }
+  return { verificados: vencidos.length, cancelados };
 }

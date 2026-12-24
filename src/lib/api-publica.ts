@@ -7,7 +7,7 @@ import { autenticarApiKey, ipPermitido, type ChaveAutenticada, type Escopo } fro
 import { cabecalhosLimite, consumirLimite } from "./limite-taxa";
 import { log } from "./log";
 import { ErroApi, corpoErro } from "./erros-api";
-import { nomeServico, rotuloServidor } from "./dominio";
+import { cancelavelEm, nomeServico, rotuloServidor } from "./dominio";
 import { pedidoAtivo, pedidoEncerrado } from "./pedidos";
 import type { Mensagem } from "./meusms";
 
@@ -429,6 +429,8 @@ export function serializarNumero(pedido: Pedido) {
     origem: pedido.origem === "api" ? "api" : "web",
     criado_em: pedido.criadoEm.toISOString(),
     expira_em: iso(pedido.expiraEm),
+    cancelavel_em: pedido.servidor === null ? null : cancelavelEm(pedido.criadoEm, pedido.servidor).toISOString(),
+    cancelamento_automatico_em: iso(pedido.cancelarAutoEm),
     sms_recebido_em: iso(pedido.smsRecebidoEm),
     atualizado_em: pedido.atualizadoEm.toISOString(),
   };

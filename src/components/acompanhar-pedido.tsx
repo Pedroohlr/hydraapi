@@ -263,6 +263,14 @@ export function AcompanharPedido({
                 ? "Você pode pedir outro SMS sem custo enquanto o número estiver válido."
                 : "Se o SMS não chegar até lá, o valor volta sozinho para o seu saldo."}
             </p>
+            {p.cancelaSozinhoEmMs !== null && p.cancelaSozinhoEmMs < p.restanteMs && (
+              <p className="text-xs flex items-center gap-1.5 pt-1 border-t border-border mt-2" suppressHydrationWarning>
+                <Icon icon="lucide:alarm-clock" className="size-3.5 text-muted" aria-hidden />
+                {p.cancelaSozinhoEmMs > 0
+                  ? `Cancela sozinho em ${formatarRestante(p.cancelaSozinhoEmMs)} se o SMS não chegar`
+                  : "Cancelando automaticamente…"}
+              </p>
+            )}
           </Card>
         )}
 

@@ -98,7 +98,7 @@ export function FormCriarChave({ ativas, maximo }: { ativas: number; maximo: num
                 <label className="flex items-start gap-2 text-sm">
                   <input type="checkbox" name="escopos" value="compra" defaultChecked className="mt-0.5 size-4 accent-[var(--accent)]" />
                   <span>
-                    Compra <span className="block text-xs text-muted">Comprar, cancelar, concluir e pedir outro SMS.</span>
+                    Compra <span className="block text-xs text-muted">Comprar, cancelar e reportar números.</span>
                   </span>
                 </label>
               </fieldset>

@@ -32,6 +32,8 @@ export type PedidoCliente = {
   estornadoEm: string | null;
   motivoEstorno: string | null;
   expiraEm: string | null;
+  /** Cancelamento automático agendado (preferência da conta), se houver. */
+  cancelarAutoEm: string | null;
   criadoEm: string;
 };
 
@@ -68,6 +70,7 @@ export function serializarPedido(p: Pedido): PedidoCliente {
     estornadoEm: iso(p.estornadoEm),
     motivoEstorno: p.motivoEstorno,
     expiraEm: iso(p.expiraEm),
+    cancelarAutoEm: iso(p.cancelarAutoEm),
     criadoEm: p.criadoEm.toISOString(),
   };
 }
@@ -102,6 +105,7 @@ export function normalizarPedido(json: unknown, anterior: PedidoCliente): Pedido
     estornadoEm,
     motivoEstorno: texto(d.motivoEstorno, anterior.motivoEstorno),
     expiraEm: "expiraEm" in d ? iso(d.expiraEm as string | null) : anterior.expiraEm,
+    cancelarAutoEm: "cancelarAutoEm" in d ? iso(d.cancelarAutoEm as string | null) : anterior.cancelarAutoEm,
     criadoEm: typeof d.criadoEm === "string" ? d.criadoEm : anterior.criadoEm,
   };
 }

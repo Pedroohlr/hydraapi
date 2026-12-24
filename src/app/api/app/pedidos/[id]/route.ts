@@ -59,6 +59,7 @@ export async function GET(_req: Request, ctx: RouteContext<"/api/app/pedidos/[id
         motivoEstorno: pedido.motivoEstorno,
         smsRecebidoEm: pedido.smsRecebidoEm?.toISOString() ?? null,
         expiraEm: pedido.expiraEm?.toISOString() ?? null,
+        cancelarAutoEm: pedido.cancelarAutoEm?.toISOString() ?? null,
         criadoEm: pedido.criadoEm.toISOString(),
         agora: new Date().toISOString(),
       },

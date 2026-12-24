@@ -12,6 +12,7 @@ import {
   ContaExcluir,
   ContaFormNome,
   ContaFormSenha,
+  ContaCancelamentoAuto,
   ContaNotificacoes,
   ContaReenviarVerificacao,
   ContaSairDeTodos,
@@ -91,6 +92,13 @@ export default async function ContaPage() {
           <ContaReenviarVerificacao />
         </Secao>
       )}
+
+      <Secao
+        titulo="Cancelamento automático"
+        descricao="Escolha depois de quanto tempo um número sem SMS deve ser cancelado, sem você precisar clicar."
+      >
+        <ContaCancelamentoAuto minutos={usuario.cancelarAutoMin} />
+      </Secao>
 
       <Secao titulo="Notificações por e-mail" descricao="Escolha quais avisos opcionais você quer receber.">
         <ContaNotificacoes

@@ -22,10 +22,10 @@ const esquema = z
   .strict();
 
 /**
- * POST /api/v1/numeros/:id/acoes — `finish` (concluir), `cancel` (cancelar e
- * receber o valor de volta se nenhum SMS chegou), `ban` (reportar número com
- * problema) ou `resend` (pedir outro SMS no mesmo número). Liberado mesmo com
- * a conta suspensa: não gera cobrança.
+ * POST /api/v1/numeros/:id/acoes — `cancel` e `ban` antes do código (valor
+ * devolvido). O número é concluído sozinho quando o código chega, então
+ * `finish` é opcional e `resend` sempre responde 409. Liberado mesmo com a
+ * conta suspensa: não gera cobrança.
  */
 export async function POST(req: Request, ctx: RouteContext<"/api/v1/numeros/[id]/acoes">) {
   return comApiPublica(req, LIMITES_API.acaoNumero, async ({ usuario, teste }) => {

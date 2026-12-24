@@ -249,6 +249,8 @@ export function usePedido(
   // Cancelar e "o app recusou" devolvem o número, e por isso respeitam a
   // mesma espera da rota. Depois que o SMS chega, recusar é aceito na hora.
   const faltaParaDevolverMs = Math.max(0, criadoEm + info.esperaCancelamentoMs - agora);
+  const cancelaSozinhoEmMs =
+    pedido.cancelarAutoEm && !recebeuSms ? Math.max(0, new Date(pedido.cancelarAutoEm).getTime() - agora) : null;
 
   return {
     pedido,
@@ -265,6 +267,7 @@ export function usePedido(
     agir,
     restanteMs,
     faltaParaDevolverMs,
+    cancelaSozinhoEmMs,
     podeConcluir: ativo && recebeuSms,
     podePedirOutro: ativo && recebeuSms,
     podeCancelar: ativo && !recebeuSms && faltaParaDevolverMs === 0,

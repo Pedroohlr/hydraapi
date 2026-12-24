@@ -2,7 +2,7 @@ import "server-only";
 import { createHash, timingSafeEqual } from "node:crypto";
 import type { Pedido } from "@prisma/client";
 import { prisma } from "./prisma";
-import { LIMITE_CRIANDO_MS, reconciliarCriando, sincronizar } from "./pedidos";
+import { LIMITE_CRIANDO_MS, cancelarAutomaticos, reconciliarCriando, sincronizar } from "./pedidos";
 import { listarPedidos as listarNoProvedor, obterSaldo, type Pedido as PedidoProvedor } from "./meusms";
 import { conferirLedgerGlobal, usuariosDivergentes } from "./carteira";
 import { gravarConfig, lerConfig } from "./precos";
@@ -52,6 +52,7 @@ export type ResultadoCron = {
   criandoResolvidos: number;
   falhas: number;
   webhooks?: { tentadas: number; entregues: number };
+  cancelamentoAutomatico?: { verificados: number; cancelados: number };
   status?: Record<string, unknown>;
   saude?: Record<string, unknown>;
 };
@@ -89,6 +90,13 @@ export async function executarCron(): Promise<ResultadoCron> {
       log.error("cron.sincronizar_falhou", { pedidoId: pedido.id, erro });
     }
   });
+
+  // 1b. Cancelamento automático escolhido pelo cliente em Minha conta.
+  const cancelamentoAutomatico = await cancelarAutomaticos().catch((erro) => {
+    log.error("cron.cancelamento_automatico_falhou", { erro });
+    return null;
+  });
+  if (cancelamentoAutomatico) estornados += cancelamentoAutomatico.cancelados;
 
   // 2. CRIANDO há mais de 30s: busca a lista do fornecedor UMA vez.
   const criando = await prisma.pedido.findMany({
@@ -186,6 +194,7 @@ export async function executarCron(): Promise<ResultadoCron> {
     criandoResolvidos,
     falhas,
     ...(webhooks && webhooks.tentadas > 0 ? { webhooks } : {}),
+    ...(cancelamentoAutomatico && cancelamentoAutomatico.verificados > 0 ? { cancelamentoAutomatico } : {}),
     ...(status ? { status } : {}),
     ...(saude ? { saude } : {}),
   };

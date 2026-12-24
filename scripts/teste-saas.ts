@@ -21,6 +21,7 @@ import { calcularPreco, escolherRegra, gravarConfig } from "../src/lib/precos";
 import { paraCentavos } from "../src/lib/formato";
 import {
   acaoNoPedido,
+  cancelarAutomaticos,
   comprarNumero,
   cotarNumero,
   estornar,
@@ -393,7 +394,10 @@ async function main() {
       const falso = fornecedor.pedidos.get(c11.pedido.meusmsId!)!;
       falso.messages = [{ code: "123456", text: "Seu código é 123456", sender: "WA", received_at: new Date().toISOString() }];
       let p = await sincronizar(c11.pedido);
-      ok("RECEBIDO com código", p.status === "RECEBIDO" && p.recebeuSms && p.smsRecebidoEm !== null, p.status);
+      ok("código chegou: concluído na hora", p.status === "CONCLUIDO" && p.recebeuSms && p.smsRecebidoEm !== null, p.status);
+      ok("finish enviado ao fornecedor", falso.status === "FINISHED", falso.status);
+      const a11 = await acaoNoPedido(p, "cancel");
+      ok("cancelar depois do código é recusado", !a11.ok, a11);
       falso.messages = [];
       falso.status = "CANCELED";
       p = await sincronizar(p);
@@ -452,12 +456,59 @@ async function main() {
       ok("concluir sem código é recusado", !a1.ok && a1.codigo === "estado", a1);
       const a2 = await acaoNoPedido(c14.pedido, "resend");
       ok("pedir outro SMS sem o primeiro é recusado", !a2.ok && a2.codigo === "estado", a2);
-      const a3 = await acaoNoPedido(c14.pedido, "cancel");
+      const cedo = await acaoNoPedido(c14.pedido, "cancel");
+      ok("Rota Global: cancelar antes de 2 min é recusado com o tempo", !cedo.ok && /Faltam \d+ s/.test(cedo.erro), cedo);
+      const velho = await prisma.pedido.update({
+        where: { id: c14.pedido.id },
+        data: { criadoEm: new Date(Date.now() - 3 * 60_000) },
+      });
+      const a3 = await acaoNoPedido(velho, "cancel");
       ok("cancelar funciona", a3.ok, a3);
       const p = await prisma.pedido.findUniqueOrThrow({ where: { id: c14.pedido.id } });
       ok("cancelar sem SMS estorna", p.estornadoEm !== null && (await saldoDe(u11.id)) === 1000);
       const a4 = await acaoNoPedido(p, "cancel");
       ok("ação em pedido encerrado é recusada", !a4.ok);
+    }
+
+    console.log("\n== 15b. Cancelamento automático ==");
+    {
+      const u15 = await novoUsuario("autocancel", 1000);
+      await prisma.usuario.update({ where: { id: u15.id }, data: { cancelarAutoMin: 5 } });
+      const c = await comprarNumero({ usuarioId: u15.id, produto: "teste_whatsapp", servidor: 1 });
+      ok("compra com preferência ligada", c.ok, c);
+      if (c.ok) {
+        const agendado = c.pedido.cancelarAutoEm?.getTime() ?? 0;
+        ok("agendado para 5 min após a compra", Math.abs(agendado - (c.pedido.criadoEm.getTime() + 5 * 60_000)) < 1000);
+        let r = await cancelarAutomaticos();
+        let p = await prisma.pedido.findUniqueOrThrow({ where: { id: c.pedido.id } });
+        ok("antes do horário: não cancela", p.status === "AGUARDANDO" && p.estornadoEm === null, p.status);
+        await prisma.pedido.update({
+          where: { id: c.pedido.id },
+          data: { criadoEm: new Date(Date.now() - 6 * 60_000), cancelarAutoEm: new Date(Date.now() - 1000) },
+        });
+        r = await cancelarAutomaticos();
+        p = await prisma.pedido.findUniqueOrThrow({ where: { id: c.pedido.id } });
+        ok("vencido: cancela e estorna", p.status === "CANCELADO" && p.estornadoEm !== null && r.cancelados >= 1, { status: p.status, r });
+        ok("saldo devolvido", (await saldoDe(u15.id)) === 1000);
+      }
+      // Rota Global: os 2 min de espera mandam mais que a preferência.
+      await prisma.usuario.update({ where: { id: u15.id }, data: { cancelarAutoMin: 2 } });
+      const c2 = await comprarNumero({ usuarioId: u15.id, produto: "teste_whatsapp", servidor: 1 });
+      if (c2.ok) {
+        const d = (c2.pedido.cancelarAutoEm?.getTime() ?? 0) - c2.pedido.criadoEm.getTime();
+        ok("nunca antes da espera da rota", d >= 2 * 60_000, d);
+        // SMS chegou antes do horário: não cancela, conclui.
+        fornecedor.pedidos.get(c2.pedido.meusmsId!)!.messages = [
+          { code: "999999", text: "código 999999", sender: "WA", received_at: new Date().toISOString() },
+        ];
+        await prisma.pedido.update({ where: { id: c2.pedido.id }, data: { cancelarAutoEm: new Date(Date.now() - 1000) } });
+        await cancelarAutomaticos();
+        const p2 = await prisma.pedido.findUniqueOrThrow({ where: { id: c2.pedido.id } });
+        ok("SMS chegou antes: conclui, sem estorno", p2.status === "CONCLUIDO" && p2.estornadoEm === null, p2.status);
+      }
+      await prisma.usuario.update({ where: { id: u15.id }, data: { cancelarAutoMin: null } });
+      const c3 = await comprarNumero({ usuarioId: u15.id, produto: "teste_whatsapp", servidor: 1 });
+      ok("preferência desligada: nada agendado", c3.ok && c3.pedido.cancelarAutoEm === null);
     }
 
     console.log("\n== 16. Limites antifraude e conta bloqueada ==");

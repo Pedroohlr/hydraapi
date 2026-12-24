@@ -75,7 +75,7 @@ except HydraError as e:
 ```
 
 Outras ações: `cancelar(id)` (sem SMS, o valor volta), `banir(id)` (número com problema) e
-`reenviar(id)` (pedir outro SMS no mesmo número).
+`reenviar(id)` (descontinuado: o número é concluído quando o código chega, e a API responde 409).
 
 **Idempotência:** `comprar` sempre envia `Idempotency-Key` (um `uuid4` se você não passar), então as
 novas tentativas automáticas nunca compram duas vezes. Se o processo pode cair no meio da compra,

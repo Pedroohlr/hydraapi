@@ -22,7 +22,7 @@ import {
 } from "@/lib/api-publica";
 import { VALIDADE_IDEMPOTENCIA_MS } from "@/lib/idempotencia";
 import { MAX_CHAVES_ATIVAS } from "@/lib/chave-api";
-import { ACRESCIMO_DDD, INFO_SERVIDOR, PAISES, SERVIDORES } from "@/lib/dominio";
+import { ACRESCIMO_DDD, CANCELAR_AUTO_MAX, CANCELAR_AUTO_MIN, INFO_SERVIDOR, PAISES, SERVIDORES } from "@/lib/dominio";
 import { BlocoCodigo, ExemploCodigo, ProvedorLinguagem } from "./exemplo-codigo";
 import { exemplosFluxoCompleto, exemplosWebhook, gerarExemplos } from "./exemplos";
 
@@ -66,6 +66,7 @@ const PEDIDO_EXEMPLO = {
   erroCodigo: null,
   falhasNaoEncontrado: 0,
   expiraEm: mais(20 * 60),
+  cancelarAutoEm: null,
   sincronizadoEm: T0,
   criadoEm: T0,
   atualizadoEm: T0,
@@ -73,7 +74,7 @@ const PEDIDO_EXEMPLO = {
 
 const PEDIDO_RECEBIDO: Pedido = {
   ...PEDIDO_EXEMPLO,
-  status: "RECEBIDO",
+  status: "CONCLUIDO",
   recebeuSms: true,
   mensagens: [
     {
@@ -125,8 +126,8 @@ const DESCRICAO_STATUS: Record<(typeof STATUS_NUMERO)[number], string> = {
   CRIANDO:
     "Reservando o número. Normalmente dura segundos; numa instabilidade pode levar até 5 minutos e resolve sozinho (vira AGUARDANDO com o número, ou FALHOU com o valor devolvido).",
   AGUARDANDO: "Número entregue em `telefone`. Use-o no aplicativo e aguarde o SMS.",
-  RECEBIDO: "Chegou pelo menos um SMS — o código está em `mensagens`. Você pode pedir outro com `resend`.",
-  CONCLUIDO: "Finalizado por você (`finish`). Estado final.",
+  RECEBIDO: "Transitório: o código chegou e o número está sendo concluído. Na prática você verá direto `CONCLUIDO`.",
+  CONCLUIDO: "O código chegou (está em `mensagens`) e o número foi concluído automaticamente. Estado final, sem estorno.",
   CANCELADO: "Cancelado (por você ou pela rede). Se nenhum SMS chegou, o valor foi devolvido. Estado final.",
   EXPIRADO: "O prazo do número acabou. Se nenhum SMS chegou, o valor foi devolvido. Estado final.",
   REPORTADO: "Número reportado com problema (`ban`). Se nenhum SMS chegou, o valor foi devolvido. Estado final.",
@@ -147,20 +148,21 @@ const DESCRICAO_MOTIVO: Record<MotivoEstornoPublico, string> = {
 const DESCRICAO_ACAO: Record<(typeof ACOES_NUMERO)[number], { titulo: string; regra: string }> = {
   finish: {
     titulo: "Concluir",
-    regra: "Depois de receber o código. Libera o número e encerra o pedido (CONCLUIDO).",
+    regra: "Opcional: o número já é concluído sozinho quando o código chega. Com código, responde 200 com o número CONCLUIDO; sem código, 409.",
   },
   cancel: {
     titulo: "Cancelar",
-    regra: "Enquanto o pedido está ativo e nenhum SMS chegou. O valor volta para o saldo.",
+    regra:
+      "Enquanto o pedido está ativo e nenhum SMS chegou, a partir de `cancelavel_em` (veja Cancelamento). O valor volta para o saldo.",
   },
   ban: {
     titulo: "Reportar",
     regra:
-      "Enquanto ativo, quando o aplicativo recusa o número (já cadastrado, bloqueado…). Se nenhum SMS chegou, o valor volta.",
+      "Antes do código, quando o aplicativo recusa o número (já cadastrado, bloqueado…). Segue a mesma espera do cancelamento e o valor volta.",
   },
   resend: {
-    titulo: "Pedir outro SMS",
-    regra: "Depois do primeiro código, para receber um novo SMS no mesmo número, sem custo extra.",
+    titulo: "Pedir outro SMS (descontinuado)",
+    regra: "Sempre responde 409: o número é concluído quando o primeiro código chega. Para outro código, compre um novo número.",
   },
 };
 
@@ -190,6 +192,7 @@ const INDICE = [
   { id: "idempotencia", titulo: "Idempotência" },
   { id: "paginacao", titulo: "Paginação" },
   { id: "ciclo-de-vida", titulo: "Ciclo de vida do número" },
+  { id: "cancelamento", titulo: "Cancelamento" },
   { id: "sandbox", titulo: "Ambiente de testes" },
   { id: "permissoes", titulo: "Permissões e segurança" },
   { id: "webhooks", titulo: "Webhooks" },
@@ -425,6 +428,16 @@ export default async function DocsPage() {
     { nome: "origem", tipo: "string", descricao: "`api` ou `web` (comprado pelo painel)." },
     { nome: "criado_em", tipo: "string", descricao: "Data da compra." },
     { nome: "expira_em", tipo: "string | null", descricao: "Até quando o número recebe SMS." },
+    {
+      nome: "cancelavel_em",
+      tipo: "string | null",
+      descricao: "A partir de quando `cancel` (e `ban` sem SMS) é aceito. Igual a `criado_em` nas rotas de cancelamento imediato.",
+    },
+    {
+      nome: "cancelamento_automatico_em",
+      tipo: "string | null",
+      descricao: "Quando o número será cancelado sozinho se nenhum SMS chegar (preferência da conta). `null` se desligado.",
+    },
     { nome: "sms_recebido_em", tipo: "string | null", descricao: "Quando chegou o primeiro SMS." },
     {
       nome: "atualizado_em",
@@ -672,7 +685,7 @@ export default async function DocsPage() {
             <Secao id="ciclo-de-vida" titulo="Ciclo de vida do número">
               <div className="rounded-xl border border-border p-4 text-sm overflow-x-auto">
                 <p className="mono whitespace-nowrap">
-                  CRIANDO → AGUARDANDO → RECEBIDO → CONCLUIDO
+                  CRIANDO → AGUARDANDO → CONCLUIDO (código recebido)
                 </p>
                 <p className="mono whitespace-nowrap text-muted mt-1">
                   {"           ↘ CANCELADO · EXPIRADO · REPORTADO · FALHOU"}
@@ -713,6 +726,65 @@ export default async function DocsPage() {
               </ul>
             </Secao>
 
+            <Secao id="cancelamento" titulo="Cancelamento">
+              <p className="text-sm text-muted">
+                Cancelar (<Codigo>cancel</Codigo>) só vale enquanto nenhum SMS chegou e devolve o valor na hora. Depois
+                do código, use <Codigo>finish</Codigo>. Cada servidor tem sua regra de quando o cancelamento é liberado:
+              </p>
+              <Tabela
+                cabecalho={["servidor", "Nome", "Cancelar sem SMS", "Recusar (ban) sem SMS"]}
+                linhas={SERVIDORES.map((s) => {
+                  const espera = INFO_SERVIDOR[s].esperaCancelamentoMs;
+                  const regra = espera === 0 ? "Imediato" : `${Math.round(espera / 60_000)} min após a compra`;
+                  return [
+                    <span key="s" className="mono">
+                      {s}
+                    </span>,
+                    INFO_SERVIDOR[s].rotulo,
+                    regra,
+                    regra,
+                  ];
+                })}
+              />
+              <ul className="list-disc pl-5 space-y-1.5 text-sm text-muted">
+                <li>
+                  O campo <Codigo>cancelavel_em</Codigo> do número diz exatamente a partir de quando dá para cancelar.
+                  Antes disso, a resposta é <Codigo>409 acao_nao_permitida</Codigo> com os segundos que faltam em{" "}
+                  <Codigo>mensagem</Codigo>.
+                </li>
+                <li>
+                  Quando o código chega, o número é <strong>concluído automaticamente</strong> (status{" "}
+                  <Codigo>CONCLUIDO</Codigo>). A partir daí não dá para cancelar nem recusar, e não há estorno.
+                </li>
+                <li>
+                  Se você não cancelar, o número expira sozinho em <Codigo>expira_em</Codigo> e, sem SMS, o valor também
+                  volta.
+                </li>
+              </ul>
+              <h3 className="text-base font-semibold pt-2">Cancelamento automático</h3>
+              <p className="text-sm text-muted">
+                Em <strong>Minha conta → Cancelamento automático</strong>, escolha depois de quantos minutos ({CANCELAR_AUTO_MIN} a{" "}
+                {CANCELAR_AUTO_MAX}) um número sem SMS deve ser cancelado sozinho. A preferência vale para compras pelo painel e
+                pela API, sem nenhum parâmetro extra.
+              </p>
+              <ul className="list-disc pl-5 space-y-1.5 text-sm text-muted">
+                <li>
+                  O horário fica gravado no número na hora da compra, em <Codigo>cancelamento_automatico_em</Codigo>. Mudar a
+                  preferência depois só afeta as próximas compras.
+                </li>
+                <li>
+                  Nunca acontece antes de a rota liberar o cancelamento: com 2 min na {INFO_SERVIDOR[1].rotulo}, por exemplo,
+                  vale o maior dos dois tempos.
+                </li>
+                <li>
+                  É executado em até 1 minuto após o horário. Se o SMS chegar antes, nada é cancelado. Quando cancela, o
+                  valor volta, o status vira <Codigo>CANCELADO</Codigo> com <Codigo>motivo_estorno: &quot;cancelado&quot;</Codigo>{" "}
+                  e os webhooks <Codigo>numero.estornado</Codigo> e <Codigo>numero.encerrado</Codigo> disparam.
+                </li>
+                <li>Você continua podendo cancelar manualmente antes do horário.</li>
+              </ul>
+            </Secao>
+
             <Secao id="sandbox" titulo="Ambiente de testes (sandbox)">
               <p className="text-sm text-muted">
                 Gere uma chave do tipo <strong>Teste</strong> em Minha API (ela começa com <Codigo>hyd_test_</Codigo>) e
@@ -722,7 +794,7 @@ export default async function DocsPage() {
               <Tabela
                 cabecalho={["Situação", "Como provocar", "O que acontece"]}
                 linhas={[
-                  ["SMS chega", <span key="a">qualquer produto do catálogo</span>, "O código 123456 chega cerca de 10 s após a compra. O número expira em 10 min (concluído)."],
+                  ["SMS chega", <span key="a">qualquer produto do catálogo</span>, "O código 123456 chega cerca de 10 s após a compra e o número é concluído na hora."],
                   ["SMS não chega", <Codigo key="b">produto: &quot;teste_sem_sms&quot;</Codigo>, "Nenhum SMS. Em 2 min expira, estornado = true, e os webhooks numero.estornado e numero.encerrado disparam."],
                   ["Sem estoque", <Codigo key="c">produto: &quot;teste_sem_estoque&quot;</Codigo>, "A compra responde 409 sem_estoque."],
                   ["Sem saldo", <Codigo key="d">produto: &quot;teste_saldo_insuficiente&quot;</Codigo>, "A compra responde 402 saldo_insuficiente."],
@@ -735,8 +807,12 @@ export default async function DocsPage() {
                 <li>Os preços seguem o catálogo real, para você validar a lógica de preço máximo.</li>
                 <li>
                   As ações (<Codigo>finish</Codigo>, <Codigo>cancel</Codigo>, <Codigo>ban</Codigo>,{" "}
-                  <Codigo>resend</Codigo>) seguem as mesmas regras de estado da produção. <Codigo>resend</Codigo> entrega o
-                  código 654321.
+                  <Codigo>resend</Codigo>) seguem as mesmas regras de estado da produção.
+                </li>
+                <li>
+                  A espera de cancelamento de cada servidor e o cancelamento automático da conta também valem no sandbox.
+                  Com o cancelamento automático ligado, <Codigo>teste_sem_sms</Codigo> passa a valer 20 min, para você ver
+                  o cancelamento acontecer no tempo escolhido.
                 </li>
                 <li>
                   Webhooks de teste vão só para endpoints cadastrados como <strong>Teste</strong>. Sem nenhuma consulta, o
@@ -787,7 +863,7 @@ Hydra-Signature: t=1766500000,v1=5f2b…
   "tipo": "numero.sms_recebido",
   "criado_em": "2026-12-23T14:30:10.000Z",
   "modo": "live",
-  "data": { "numero": { "id": "…", "status": "RECEBIDO", "mensagens": [{ "codigo": "482913", … }], … } }
+  "data": { "numero": { "id": "…", "status": "CONCLUIDO", "mensagens": [{ "codigo": "482913", … }], … } }
 }`}</pre>
               <ul className="list-disc pl-5 space-y-1.5 text-sm text-muted">
                 <li>Responda com qualquer status 2xx em até 10 segundos. Processe o evento em segundo plano.</li>
@@ -974,7 +1050,7 @@ com_sms = hydra.numeros.aguardar_sms(numero["id"])`}</pre>
                   id="post-acoes"
                   metodo="POST"
                   caminho="/numeros/:id/acoes"
-                  titulo="Concluir, cancelar, reportar ou pedir outro SMS"
+                  titulo="Cancelar ou reportar um número"
                   limite={LIMITES_API.acaoNumero}
                 >
                   <Tabela
@@ -984,20 +1060,14 @@ com_sms = hydra.numeros.aguardar_sms(numero["id"])`}</pre>
                         <Codigo>{a}</Codigo>
                         <span className="text-xs text-muted">{DESCRICAO_ACAO[a].titulo}</span>
                       </span>,
-                      DESCRICAO_ACAO[a].regra,
+                      <Rico key="r" texto={DESCRICAO_ACAO[a].regra} />,
                     ])}
                   />
                   <p className="text-sm text-muted">
                     Fora dessas condições, a resposta é <Codigo>409 acao_nao_permitida</Codigo> com o motivo em{" "}
-                    <Codigo>mensagem</Codigo>.
-                    {SERVIDORES.filter((s) => INFO_SERVIDOR[s].esperaCancelamentoMs > 0).map((s) => (
-                      <span key={s}>
-                        {" "}
-                        No servidor {s} ({INFO_SERVIDOR[s].rotulo}), o cancelamento só é liberado{" "}
-                        {Math.round(INFO_SERVIDOR[s].esperaCancelamentoMs / 60_000)} minutos após a compra.
-                      </span>
-                    ))}{" "}
-                    Responde com o objeto Número atualizado.
+                    <Codigo>mensagem</Codigo>. As regras de espera por servidor estão em{" "}
+                    <a href="#cancelamento" className="underline">Cancelamento</a>. Responde com o objeto Número
+                    atualizado.
                   </p>
                   <ExemploCodigo
                     exemplos={gerarExemplos({

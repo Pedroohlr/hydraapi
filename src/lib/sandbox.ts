@@ -3,7 +3,7 @@ import type { Pedido, PedidoTeste } from "@prisma/client";
 import { prisma } from "./prisma";
 import { ErroApi } from "./erros-api";
 import { cotarNumero } from "./pedidos";
-import { nomeServico } from "./dominio";
+import { cancelavelEm, momentoCancelarAuto, nomeServico, rotuloServidor } from "./dominio";
 import { emitirEvento } from "./webhooks";
 import { serializarNumero } from "./api-publica";
 
@@ -14,18 +14,21 @@ import { serializarNumero } from "./api-publica";
  *
  * Comportamento simulado (documentado em /docs):
  *  - qualquer produto do catálogo: o SMS "chega" ~10 s depois da compra,
- *    com o código 123456; o número expira em 10 min;
+ *    com o código 123456 e o número é concluído na hora (como na produção);
  *  - produto `teste_sem_sms`: nenhum SMS chega; expira em 2 min e o valor
  *    "volta" (estornado = true), disparando numero.estornado;
  *  - produto `teste_sem_estoque`: a compra responde 409 sem_estoque;
  *  - produto `teste_saldo_insuficiente`: a compra responde 402.
  * O saldo do sandbox é fixo: R$ 1.000,00.
+ * Cancelamento automático (Minha conta) também vale aqui. Com ele ligado,
+ * `teste_sem_sms` passa a valer 20 min, para dar tempo de ver o cancelamento.
  */
 
 export const SALDO_TESTE_CENTAVOS = 100_000;
 const ATRASO_SMS_MS = 10_000;
 const VALIDADE_MS = 10 * 60_000;
 const VALIDADE_SEM_SMS_MS = 2 * 60_000;
+const VALIDADE_SEM_SMS_COM_AUTO_MS = 20 * 60_000;
 const PRECO_PRODUTO_ESPECIAL = 100;
 
 export const PRODUTOS_ESPECIAIS = ["teste_sem_sms", "teste_sem_estoque", "teste_saldo_insuficiente"] as const;
@@ -71,7 +74,8 @@ export async function avancarTeste(p: PedidoTeste): Promise<PedidoTeste> {
     const { count } = await prisma.pedidoTeste.updateMany({
       where: { id: atual.id, status: "AGUARDANDO" },
       data: {
-        status: "RECEBIDO",
+        // Como na produção: chegou o código, o número é concluído na hora.
+        status: "CONCLUIDO",
         recebeuSms: true,
         smsRecebidoEm: new Date(),
         mensagens: [
@@ -85,7 +89,22 @@ export async function avancarTeste(p: PedidoTeste): Promise<PedidoTeste> {
       },
     });
     atual = await prisma.pedidoTeste.findUniqueOrThrow({ where: { id: atual.id } });
-    if (count === 1) await avisar(atual, "numero.sms_recebido");
+    if (count === 1) {
+      await avisar(atual, "numero.sms_recebido");
+      await avisar(atual, "numero.encerrado");
+    }
+  }
+
+  if (atual.status === "AGUARDANDO" && atual.cancelarAutoEm && agora >= atual.cancelarAutoEm.getTime()) {
+    const { count } = await prisma.pedidoTeste.updateMany({
+      where: { id: atual.id, status: "AGUARDANDO", recebeuSms: false },
+      data: { status: "CANCELADO", estornadoEm: new Date(), motivoEstorno: "cancelado" },
+    });
+    atual = await prisma.pedidoTeste.findUniqueOrThrow({ where: { id: atual.id } });
+    if (count === 1) {
+      await avisar(atual, "numero.estornado");
+      await avisar(atual, "numero.encerrado");
+    }
   }
 
   if (ativo(atual) && agora >= atual.expiraEm.getTime()) {
@@ -124,6 +143,12 @@ export async function comprarTeste(
     throw new ErroApi("preco_alterado");
   }
 
+  const usuario = await prisma.usuario.findUnique({ where: { id: usuarioId }, select: { cancelarAutoMin: true } });
+  const agora = new Date();
+  const cancelarAutoEm = momentoCancelarAuto(agora, dados.servidor, usuario?.cancelarAutoMin ?? null);
+  const validade =
+    dados.produto === "teste_sem_sms" ? (cancelarAutoEm ? VALIDADE_SEM_SMS_COM_AUTO_MS : VALIDADE_SEM_SMS_MS) : VALIDADE_MS;
+
   return prisma.pedidoTeste.create({
     data: {
       usuarioId,
@@ -135,7 +160,9 @@ export async function comprarTeste(
       ddd: dados.ddd ?? null,
       telefone: telefoneFicticio(),
       vendaCentavos: preco,
-      expiraEm: new Date(Date.now() + (dados.produto === "teste_sem_sms" ? VALIDADE_SEM_SMS_MS : VALIDADE_MS)),
+      criadoEm: agora,
+      expiraEm: new Date(agora.getTime() + validade),
+      cancelarAutoEm,
     },
   });
 }
@@ -162,6 +189,18 @@ export async function acaoTeste(p: PedidoTeste, acao: "finish" | "cancel" | "ban
     case "cancel":
     case "ban":
       if (p.recebeuSms) throw new ErroApi("acao_nao_permitida", "O SMS já chegou: conclua o número em vez de cancelar.");
+      {
+        const liberaEm = cancelavelEm(p.criadoEm, p.servidor).getTime();
+        const faltam = Math.ceil((liberaEm - Date.now()) / 1000);
+        if (faltam > 0) {
+          throw new ErroApi(
+            "acao_nao_permitida",
+            `Na ${rotuloServidor(p.servidor)}, ${acao === "cancel" ? "cancelar" : "recusar"} fica disponível ${Math.round(
+              (liberaEm - p.criadoEm.getTime()) / 60_000,
+            )} minutos após a compra. Faltam ${faltam} s.`,
+          );
+        }
+      }
       fim = await prisma.pedidoTeste.update({
         where: { id: p.id },
         data: {
@@ -173,19 +212,11 @@ export async function acaoTeste(p: PedidoTeste, acao: "finish" | "cancel" | "ban
       await avisar(fim, "numero.estornado");
       await avisar(fim, "numero.encerrado");
       return fim;
-    case "resend": {
-      if (!p.recebeuSms) throw new ErroApi("acao_nao_permitida", "Só dá para pedir outro SMS depois que o primeiro chegar.");
-      const msgs = Array.isArray(p.mensagens) ? (p.mensagens as unknown[]) : [];
-      return prisma.pedidoTeste.update({
-        where: { id: p.id },
-        data: {
-          mensagens: [
-            ...msgs,
-            { code: "654321", text: "Seu novo código é 654321", sender: "TESTE", received_at: new Date().toISOString() },
-          ] as object[],
-        },
-      });
-    }
+    case "resend":
+      throw new ErroApi(
+        "acao_nao_permitida",
+        "O número é concluído automaticamente quando o código chega. Para receber outro código, compre um novo número.",
+      );
   }
 }
 

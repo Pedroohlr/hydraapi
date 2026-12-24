@@ -296,7 +296,7 @@ export function gerarOpenApi(baseUrl: string, apiUrl: string) {
         post: {
           tags: ["Números"],
           operationId: "agirNoNumero",
-          summary: "Concluir, cancelar, reportar ou pedir outro SMS",
+          summary: "Cancelar ou reportar um número",
           description: textoLimite(LIMITES_API.acaoNumero),
           parameters: [paramId],
           requestBody: {
@@ -312,7 +312,7 @@ export function gerarOpenApi(baseUrl: string, apiUrl: string) {
                       type: "string",
                       enum: [...ACOES_NUMERO],
                       description:
-                        "`finish` conclui; `cancel` cancela (valor devolvido se nenhum SMS chegou); `ban` reporta número com problema; `resend` pede outro SMS no mesmo número.",
+                        "`cancel` cancela antes do código (valor devolvido; respeita `cancelavel_em`); `ban` reporta número recusado pelo app antes do código (valor devolvido). O número é concluído automaticamente quando o código chega: `finish` é opcional e `resend` foi descontinuado (sempre 409).",
                     },
                   },
                 },
@@ -541,6 +541,16 @@ export function gerarOpenApi(baseUrl: string, apiUrl: string) {
             origem: { type: "string", enum: ["web", "api"] },
             criado_em: { type: "string", format: "date-time" },
             expira_em: { type: ["string", "null"], format: "date-time" },
+            cancelavel_em: {
+              type: ["string", "null"],
+              format: "date-time",
+              description: "A partir de quando cancel (e ban sem SMS) é aceito.",
+            },
+            cancelamento_automatico_em: {
+              type: ["string", "null"],
+              format: "date-time",
+              description: "Cancelamento automático agendado pela preferência da conta (null se desligado).",
+            },
             sms_recebido_em: { type: ["string", "null"], format: "date-time" },
             atualizado_em: { type: "string", format: "date-time" },
           },

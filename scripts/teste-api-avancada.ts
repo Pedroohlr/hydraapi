@@ -121,13 +121,11 @@ async function main() {
     t("chave de produção não enxerga pedido de teste", r.s === 404, r);
     await prisma.pedidoTeste.update({ where: { id: idTeste }, data: { criadoEm: new Date(Date.now() - 15_000) } });
     r = await rd(await idR.GET(req(teste, "GET", `/numeros/${idTeste}`), ctx(idTeste)));
-    t("SMS simulado chega com 123456", r.s === 200 && r.b.data.status === "RECEBIDO" && r.b.data.mensagens[0]?.codigo === "123456", r);
+    t("SMS simulado chega com 123456 e conclui na hora", r.s === 200 && r.b.data.status === "CONCLUIDO" && r.b.data.mensagens[0]?.codigo === "123456", r);
     r = await rd(await acR.POST(req(teste, "POST", `/numeros/${idTeste}/acoes`, { acao: "resend" }), ctx(idTeste)));
-    t("resend no sandbox adiciona 654321", r.s === 200 && r.b.data.mensagens.length === 2, r);
+    t("resend descontinuado → 409", r.s === 409 && r.b.erro.codigo === "acao_nao_permitida", r);
     r = await rd(await acR.POST(req(teste, "POST", `/numeros/${idTeste}/acoes`, { acao: "cancel" }), ctx(idTeste)));
     t("cancelar depois do SMS → 409 acao_nao_permitida", r.s === 409 && r.b.erro.codigo === "acao_nao_permitida", r);
-    r = await rd(await acR.POST(req(teste, "POST", `/numeros/${idTeste}/acoes`, { acao: "finish" }), ctx(idTeste)));
-    t("concluir no sandbox", r.s === 200 && r.b.data.status === "CONCLUIDO", r);
     r = await rd(await numR.POST(req(teste, "POST", "/numeros", { produto: "teste_sem_estoque", servidor: 1 })));
     t("teste_sem_estoque → 409", r.s === 409 && r.b.erro.codigo === "sem_estoque", r);
     r = await rd(await numR.POST(req(teste, "POST", "/numeros", { produto: "teste_saldo_insuficiente", servidor: 1 })));
@@ -135,9 +133,25 @@ async function main() {
     r = await rd(await numR.POST(req(teste, "POST", "/numeros", { produto: "teste_sem_sms", servidor: 1 })));
     const semSms = r.b.data?.id;
     r = await rd(await acR.POST(req(teste, "POST", `/numeros/${semSms}/acoes`, { acao: "cancel" }), ctx(semSms)));
+    t("Rota Global: cancelar antes de 2 min → 409 com o tempo", r.s === 409 && /Faltam \d+ s/.test(r.b.erro.mensagem), r);
+    await prisma.pedidoTeste.update({ where: { id: semSms }, data: { criadoEm: new Date(Date.now() - 3 * 60_000) } });
+    r = await rd(await acR.POST(req(teste, "POST", `/numeros/${semSms}/acoes`, { acao: "cancel" }), ctx(semSms)));
     t("cancelar sem SMS → estornado", r.s === 200 && r.b.data.status === "CANCELADO" && r.b.data.estornado === true, r);
     r = await rd(await numR.GET(req(teste, "GET", "/numeros")));
     t("lista de teste só traz pedidos de teste", r.s === 200 && r.b.data.length === 2 && r.b.data.every((n: { modo: string }) => n.modo === "teste"), r.b.data?.length);
+
+    await prisma.usuario.update({ where: { id: u.id }, data: { cancelarAutoMin: 3 } });
+    r = await rd(await numR.POST(req(teste, "POST", "/numeros", { produto: "teste_sem_sms", servidor: 1 })));
+    const idAuto = r.b.data?.id;
+    t(
+      "cancelamento automático agendado no sandbox",
+      r.s === 201 && typeof r.b.data.cancelamento_automatico_em === "string" && typeof r.b.data.cancelavel_em === "string",
+      r,
+    );
+    await prisma.pedidoTeste.update({ where: { id: idAuto }, data: { cancelarAutoEm: new Date(Date.now() - 1000) } });
+    r = await rd(await idR.GET(req(teste, "GET", `/numeros/${idAuto}`), ctx(idAuto)));
+    t("vencido: sandbox cancela sozinho e estorna", r.s === 200 && r.b.data.status === "CANCELADO" && r.b.data.estornado === true, r);
+    await prisma.usuario.update({ where: { id: u.id }, data: { cancelarAutoMin: null } });
 
     console.log("== 2. Permissões, IP e limite diário ==");
     const leitura = await chave({ escopos: ["leitura"] });
@@ -194,11 +208,16 @@ async function main() {
     const entregue = await prisma.entregaWebhook.findFirst({ where: { endpointId: ep.id, tipo: "numero.sms_recebido" } });
     t("entrega registrada como ENTREGUE", entregue?.status === "ENTREGUE" && entregue.ultimoStatusHttp === 200, entregue);
 
+    t("SMS concluiu o número: numero.encerrado também sai", recebidos.some((x) => x.cab["hydra-event"] === "numero.encerrado"));
+
     respostaWebhook = 500;
     recebidos.length = 0;
-    await acR.POST(req(teste, "POST", `/numeros/${idHook}/acoes`, { acao: "finish" }), ctx(idHook));
+    r = await rd(await numR.POST(req(teste, "POST", "/numeros", { produto: "teste_sem_sms", servidor: 1 })));
+    const idFalha = r.b.data.id;
+    await prisma.pedidoTeste.update({ where: { id: idFalha }, data: { criadoEm: new Date(Date.now() - 3 * 60_000) } });
+    await acR.POST(req(teste, "POST", `/numeros/${idFalha}/acoes`, { acao: "cancel" }), ctx(idFalha));
     await espera(200);
-    const falhou = await prisma.entregaWebhook.findFirst({ where: { endpointId: ep.id, tipo: "numero.encerrado" } });
+    const falhou = await prisma.entregaWebhook.findFirst({ where: { endpointId: ep.id, tipo: "numero.estornado" } });
     t("falha 500 → PENDENTE com reenvio agendado", falhou?.status === "PENDENTE" && falhou.tentativas === 1 && falhou.proximaTentativaEm > new Date(), falhou);
     respostaWebhook = 200;
     await prisma.entregaWebhook.update({ where: { id: falhou!.id }, data: { proximaTentativaEm: new Date(Date.now() - 1000) } });

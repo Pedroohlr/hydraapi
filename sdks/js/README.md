@@ -92,7 +92,7 @@ try {
 ```
 
 Outras ações: `hydra.numeros.cancelar(id)` (sem SMS, o valor volta), `banir(id)` (número com problema)
-e `reenviar(id)` (pedir outro SMS no mesmo número).
+e `reenviar(id)` (descontinuado: o número é concluído quando o código chega, e a API responde 409).
 
 **Idempotência:** `comprar` sempre envia o header `Idempotency-Key` (gerado com
 `crypto.randomUUID()` se você não passar um). Por isso as novas tentativas automáticas nunca compram

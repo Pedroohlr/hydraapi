@@ -1,6 +1,7 @@
 "use server";
 
 import { randomBytes } from "node:crypto";
+import { CANCELAR_AUTO_MAX, CANCELAR_AUTO_MIN } from "@/lib/dominio";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { after } from "next/server";
@@ -278,4 +279,23 @@ export async function salvarNotificacoes(_a: ResultadoConta, formData: FormData)
   log.info("conta.notificacoes", { usuarioId: usuario.id, marketing, codigo, alerta });
   revalidatePath("/app/conta");
   return { ok: true, mensagem: "Preferências salvas." };
+}
+
+export async function salvarCancelamentoAuto(_a: ResultadoConta, formData: FormData): Promise<ResultadoConta> {
+  const usuario = await exigirUsuario();
+  const ligado = formData.get("cancelarAutoLigado") === "on";
+  let minutos: number | null = null;
+  if (ligado) {
+    minutos = Number(String(formData.get("cancelarAutoMin") ?? "").trim());
+    if (!Number.isInteger(minutos) || minutos < CANCELAR_AUTO_MIN || minutos > CANCELAR_AUTO_MAX) {
+      return { ok: false, erro: `Escolha um tempo entre ${CANCELAR_AUTO_MIN} e ${CANCELAR_AUTO_MAX} minutos.` };
+    }
+  }
+  await prisma.usuario.update({ where: { id: usuario.id }, data: { cancelarAutoMin: minutos } });
+  log.info("conta.cancelamento_automatico", { usuarioId: usuario.id, minutos });
+  revalidatePath("/app/conta");
+  return {
+    ok: true,
+    mensagem: minutos === null ? "Cancelamento automático desligado." : `Números sem SMS serão cancelados após ${minutos} min.`,
+  };
 }
